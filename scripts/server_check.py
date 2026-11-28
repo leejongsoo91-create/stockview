@@ -10,6 +10,7 @@
   us-pre    평일 04:40 뉴욕  미국 프리 — 프리 표시, 등락 = 전일 종가 대비
   us-after  평일 16:40 뉴욕  미국 장 마감 — 애프터 표시, 등락 = 전일 종가 대비, 오늘 시장 거래 저장, 하락 종목 존재
 휴장일(그날 체결이 없으면)은 ❌ 대신 "휴장"으로 기록한다.
+모든 점검에 공통: 뉴스·리포트·종목 뉴스 중 영어 제목인데 한글 번역이 없는 것 0건 (11-28, 휴장일에도 확인).
 
 사용:
   python3 scripts/server_check.py kr-close                 # 결과 출력 + 기록 (작업 PC에서 시험할 때)
@@ -27,6 +28,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
@@ -247,6 +249,26 @@ def check_us(mode: str, base: str) -> tuple[str, Check]:
     return "ok", ch
 
 
+# ── 공통: 뉴스 번역 ───────────────────────────────────────────────────────────
+def check_news_tr(base: str, ch: Check):
+    """11-28: 화면에 나가는 뉴스·리포트·종목 뉴스 중 영어인데 한글 제목 없는 것이 0건인지.
+    방금 받은 기사는 몇 초~몇 분 뒤 번역되므로(집 서버 5분마다 다시 번역) 0이 아니면 2분 간격으로 3번까지 다시 본다.
+    작업 PC는 집 서버 목록을 그대로 쓰므로 집 서버만 보면 된다. 번역 서비스 한도·키 문제도 여기서 드러난다."""
+    m = {}
+    for i in range(3):
+        m = get_json(f"{base}/api/news/translation").get("missing") or {}
+        if m.get("total") == 0 or "total" not in m:
+            break
+        if i < 2:
+            time.sleep(120)
+    if "total" not in m:
+        ch.add("뉴스 번역 빠짐 0건", False, f"서버가 빠짐 수를 안 줌 ({m.get('error') or '옛 버전'})")
+        return
+    parts = f"뉴스 {m.get('news', 0)} · 리포트 {m.get('reports', 0)}" + (f" · 종목 {m['stock']}" if "stock" in m else "")
+    ex = " / ".join(m.get("examples") or [])
+    ch.add("뉴스 번역 빠짐 0건", m["total"] == 0, parts + (f" — 예: {ex}"[:300] if ex else ""))
+
+
 # ── 기록·알림·보고 ─────────────────────────────────────────────────────────────
 def log_path() -> Path:
     p = Path(os.environ.get("SV_CHECK_LOG") or "/var/lib/sv-check/results.jsonl")
@@ -279,7 +301,11 @@ def run(mode: str, send: bool) -> int:
     now = datetime.now(KST)
     try:
         status, ch = (check_kr if mode.startswith("kr") else check_us)(mode, base_url())
-        if status == "ok" and not all(i["ok"] for i in ch.items):
+        try:
+            check_news_tr(base_url(), ch)
+        except Exception as e:
+            ch.add("뉴스 번역 빠짐 0건", False, f"확인 실패 {type(e).__name__}: {e}"[:200])
+        if status in ("ok", "holiday") and not all(i["ok"] for i in ch.items):
             status = "fail"
     except Exception as e:   # 서버 응답 없음·네이버 실패 등
         status, ch = "error", Check()

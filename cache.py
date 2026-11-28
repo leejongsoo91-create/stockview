@@ -39,6 +39,11 @@ class Cache:
             if self._set_count % _CLEANUP_EVERY_N_SETS == 0:
                 self._evict_stale_locked()
 
+    def keys(self, prefix: str = "") -> list:
+        """prefix로 시작하는 키 목록 (종목 뉴스 stock_news_* 번역 점검용, 11-28)"""
+        with self._lock:
+            return [k for k in self._data if k.startswith(prefix)]
+
     def _evict_stale_locked(self):
         """호출자가 이미 락을 보유한 상태에서 방치된 항목 정리"""
         now = time.time()

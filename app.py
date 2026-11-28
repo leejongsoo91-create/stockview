@@ -906,6 +906,28 @@ def refresh_news_translations():
         log.warning(f"뉴스 번역 실패: {e}")
 
 
+def sweep_news_translations():
+    """번역 빠진 제목 다시 번역 — 집 서버만, 5분마다 (11-28).
+    번역이 이미 돌고 있으면 translate_news_titles가 건너뛰어, 그때 받은 기사는 다음 갱신(10~30분)까지 영어로 남았다.
+    번역할 게 없으면 저장된 번역 사전만 보고 끝나므로 번역 글자 수는 늘지 않는다."""
+    if not df.NEWS_TR_ENABLED:
+        return
+    keys = ["news", "finnhub_news", "finnhub_company_news", "reports"] + \
+           [k for k in cache.keys("stock_news_") if not k.startswith("stock_news_home_")]
+    titles = [n["title"] for k in keys for n in (cache.get(k) or []) if isinstance(n, dict) and n.get("title")]
+    todo = [t for t in dict.fromkeys(titles) if df.news_needs_tr(t) and not df.news_title_ko(t)]
+    if not todo:
+        return
+    try:
+        n = df.translate_news_titles(todo)
+        if n:
+            log.info(f"번역 빠진 제목 다시 번역: {n}/{len(todo)}건")
+            _archive_fill_ko(todo)
+            _emit_queue.put(("news_update", {"translated": True}))
+    except Exception as e:
+        log.warning(f"번역 빠진 제목 다시 번역 실패: {e}")
+
+
 def refresh_finnhub_news():
     """Finnhub 일반 뉴스 갱신 — 10분 캐시"""
     log.info("Finnhub 뉴스 갱신 시작...")
@@ -1553,6 +1575,7 @@ _scheduler.add_job(lambda: refresh_dart(),  "interval", minutes=30, id="dart")
 _scheduler.add_job(lambda: refresh_finra_short(), "interval", hours=3, id="finra_short")   # FINRA 일별 공매도, 새 파일만 (11-25)              # DART 국내 공시·잠정실적, 평일 30분·그 밖 3시간 (11-25)
 _scheduler.add_job(refresh_kr_market_news,  "interval", minutes=10, id="kr_market_news")
 _scheduler.add_job(refresh_reports,         "interval", minutes=15, id="reports")
+_scheduler.add_job(sweep_news_translations, "interval", minutes=5,  id="news_tr_sweep")   # 번역 빠진 제목 다시 — 집 서버만 (11-28)
 _scheduler.add_job(refresh_earnings,        "interval", hours=1,    id="earnings")
 _scheduler.add_job(refresh_market_caps,     "interval", hours=6,    id="market_caps")
 _scheduler.add_job(refresh_extra_fields,    "interval", hours=6,    id="extra_fields")
@@ -1621,8 +1644,24 @@ def indices():
     return jsonify(cache.get("indices") or INDICES)
 
 
-@app.route("/api/news")
-def news():
+def _home_list(path: str, key: str, timeout: int = 6) -> list | None:
+    """번역 안 하는 서버(작업 PC)는 영어 뉴스가 든 목록을 통째로 집 서버 것으로 쓴다 (11-28).
+    전엔 목록은 각자 받고 한글 제목만 같은 제목으로 빌려 와, 두 서버가 다른 시각에 받은 기사(작업 PC에만 있는 것)는
+    번역할 곳이 없어 영어로 남았다(QA: 12→18건). 집 서버에 못 닿으면 None → 이 서버가 받은 목록(저장된 번역만)."""
+    if df.NEWS_TR_ENABLED:
+        return None
+    d = _home_json(path, {}, key, None, ttl=60, timeout=timeout)
+    return d or None
+
+
+def _news_list() -> list:
+    home = _home_list("/api/news", "news_home")
+    if home is not None:
+        return home
+    return _news_local()
+
+
+def _news_local() -> list:
     rss_news     = cache.get("news") or NEWS
     finnhub_news = (cache.get("finnhub_news") or []) + (cache.get("finnhub_company_news") or [])
     kr_news      = cache.get("kr_market_news") or []
@@ -1642,24 +1681,46 @@ def news():
         if ko:
             n["title_ko"] = ko
         merged.append(n)
-    # 번역은 집 서버만 한다(결정 007) — 작업 PC는 집 서버 홈 뉴스의 한글 제목을 받아 채운다 (11-26, 354건 중 16건만 한글이던 것)
-    if not df.NEWS_TR_ENABLED and any(df.news_needs_tr(n["title"]) and not n.get("title_ko") for n in merged):
-        home = _home_json("/api/news", {}, "news_home_ko", None) or []
-        home_ko = {h.get("title"): h.get("title_ko") for h in home if h.get("title_ko")}
-        for n in merged:
-            if not n.get("title_ko") and n["title"] in home_ko:
-                n["title_ko"] = home_ko[n["title"]]
-    # 최신순 정렬
+    # 번역은 집 서버만 한다(결정 007). 작업 PC가 여기까지 오는 건 집 서버에 못 닿았을 때뿐 (_news_list, 11-28)
     merged.sort(key=lambda x: x.get("timestamp", 0), reverse=True)
     for i, n in enumerate(merged, 1):
         n["id"] = i
-    return jsonify(merged)
+    return merged
+
+
+@app.route("/api/news")
+def news():
+    return jsonify(_news_list())
+
+
+def _tr_missing() -> dict:
+    """화면에 나가는 목록 중 영어인데 한글 제목이 없는 것 (11-28) — 감시 CT 점검(server_check.py)이 0인지 본다.
+    작업 PC는 집 서버 목록을 그대로 쓰므로 집 서버 값이 0이면 두 서버 모두 0."""
+    out, ex = {}, []
+    groups = [("news", _news_list()), ("reports", _reports_list())]
+    if df.NEWS_TR_ENABLED:   # 종목 뉴스는 받아 둔 종목만 (작업 PC는 열 때 집 서버 것을 받음)
+        groups.append(("stock", [n for k in cache.keys("stock_news_") if not k.startswith("stock_news_home_")
+                                 for n in (cache.get(k) or []) if isinstance(n, dict)]))
+    for g, items in groups:
+        miss = [n.get("title", "") for n in items
+                if df.news_needs_tr(n.get("title", "")) and not (n.get("title_ko") or df.news_title_ko(n.get("title", "")))]
+        out[g] = len(miss)
+        ex += [f"[{g}] {t[:70]}" for t in miss[:3]]
+    out["total"] = sum(out.values())
+    out["examples"] = ex[:6]
+    return out
 
 
 @app.route("/api/news/translation")
 def news_translation_status():
-    """제목 번역 서비스별 이번 달 사용량·상태 (11-22) — scripts/news_translate_status.py가 읽는다."""
-    return jsonify(df.translation_status())
+    """제목 번역 서비스별 이번 달 사용량·상태 (11-22) + 화면 목록 중 번역 빠진 수 missing (11-28)
+    — scripts/news_translate_status.py, scripts/server_check.py가 읽는다."""
+    d = df.translation_status()
+    try:
+        d["missing"] = _tr_missing()
+    except Exception as e:
+        d["missing"] = {"error": str(e)[:200]}
+    return jsonify(d)
 
 
 @app.route("/api/kr-stocks")
@@ -1867,6 +1928,10 @@ def stock_news(ticker: str):
     """종목별 뉴스 (Finnhub company-news, 30분 lazy 캐시) + 영어 제목 한글 번역(title_ko, 11-24).
     번역하는 서버(집 서버)는 처음 받을 때 바로 번역하고, 번역 안 하는 서버(작업 PC)는 집 서버의 한글 제목을 붙인다."""
     ticker = _canon_us_ticker(ticker)
+    # 작업 PC: 집 서버 목록 그대로 (11-28, _home_list). 집 서버가 처음 받는 종목은 Finnhub+번역이라 넉넉히 기다림
+    home = _home_list(f"/api/stock-news/{ticker}", f"stock_news_home_{ticker}", timeout=15)
+    if home is not None:
+        return jsonify(home)
     key    = f"stock_news_{ticker}"
     data = cache.get(key)
     if data is None:
@@ -1884,14 +1949,9 @@ def stock_news(ticker: str):
             except Exception as e:
                 log.warning(f"종목 뉴스 번역 실패 ({ticker}): {e}")
     out = []
-    home_ko = None
     for n in data:
         ko = df.news_title_ko(n.get("title", "")) if df.news_needs_tr(n.get("title", "")) else None
         out.append(dict(n, title_ko=ko) if ko else n)
-    if not df.NEWS_TR_ENABLED and any(df.news_needs_tr(n.get("title", "")) and not n.get("title_ko") for n in out):
-        home = _home_json(f"/api/stock-news/{ticker}", {}, f"stock_news_home_{ticker}", None) or []
-        home_ko = {h.get("title"): h.get("title_ko") for h in home if h.get("title_ko")}
-        out = [dict(n, title_ko=home_ko[n["title"]]) if not n.get("title_ko") and n.get("title") in home_ko else n for n in out]
     return jsonify(out)
 
 
@@ -2845,18 +2905,21 @@ def stock_news_archive_api(ticker):
     return jsonify(rows)
 
 
-@app.route("/api/reports")
-def reports():
-    """리포트(PR Newswire·Globe Newswire·연준) — 영어 제목엔 title_ko. 번역은 집 서버만 하고 작업 PC는 집 서버 값을 빌린다(결정 007)."""
+def _reports_list() -> list:
+    """리포트(PR Newswire·Globe Newswire·연준) — 영어 제목엔 title_ko. 번역은 집 서버만(결정 007), 작업 PC는 집 서버 목록 그대로(11-28)."""
+    home = _home_list("/api/reports", "reports_home")
+    if home is not None:
+        return home
     out = []
     for r in cache.get("reports") or []:
         ko = df.news_title_ko(r.get("title", "")) if df.news_needs_tr(r.get("title", "")) else None
         out.append(dict(r, title_ko=df.ko_headline(ko)) if ko else r)
-    if not df.NEWS_TR_ENABLED and any(df.news_needs_tr(r.get("title", "")) and not r.get("title_ko") for r in out):
-        home = _home_json("/api/reports", {}, "reports_home_ko", None) or []
-        home_ko = {h.get("title"): h.get("title_ko") for h in home if h.get("title_ko")}
-        out = [dict(r, title_ko=home_ko[r["title"]]) if not r.get("title_ko") and r.get("title") in home_ko else r for r in out]
-    return jsonify(out)
+    return out
+
+
+@app.route("/api/reports")
+def reports():
+    return jsonify(_reports_list())
 
 
 def _earn_tab_reactions(items: list) -> list:
@@ -3252,7 +3315,7 @@ def fear_greed_api():
     return jsonify(data or {})
 
 
-def _home_json(path: str, params: dict, key: str, need: str) -> dict | None:
+def _home_json(path: str, params: dict, key: str, need: str, ttl: int = 300, timeout: int = 6) -> dict | None:
     """api/home-server-url.txt(집 서버 주소, git 제외)가 있는 서버만: 집 서버 API 결과를 받아온다(5분 캐시).
     미국 기록은 24시간 켜진 집 서버에만 제대로 쌓인다. 집 서버 자신에는 이 파일이 없어 None → 자기 기록으로."""
     try:
@@ -3266,7 +3329,7 @@ def _home_json(path: str, params: dict, key: str, need: str) -> dict | None:
     if hit is not None:
         return hit or None
     try:
-        r = requests.get(f"{base}{path}", params=params, timeout=6)
+        r = requests.get(f"{base}{path}", params=params, timeout=timeout)
         d = r.json() if r.ok else None
         if need is None:      # 목록 응답 그대로 (종목 뉴스 등)
             d = d if isinstance(d, list) else None
@@ -3280,7 +3343,7 @@ def _home_json(path: str, params: dict, key: str, need: str) -> dict | None:
     # 뉴스 목록인데 번역이 하나도 없으면 집 서버가 막 재시작한 때일 수 있다 → 짧게만 기억 (11-28: 5001이 몇 분간 7/401만 한글)
     raw = d if isinstance(d, list) else None
     no_ko = bool(raw) and any(isinstance(x, dict) and "title" in x for x in raw[:50]) and not any(isinstance(x, dict) and x.get("title_ko") for x in raw)
-    cache.set(key, d or {}, ttl=30 if (not d or no_ko) else 300)
+    cache.set(key, d or {}, ttl=30 if (not d or no_ko) else ttl)
     return d
 
 
