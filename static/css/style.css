@@ -168,6 +168,10 @@ header {
 }
 .theme-btn:hover { background: var(--bg-input); }
 a.theme-btn { text-decoration: none; }   /* 로그아웃 링크도 버튼처럼 (11-29) */
+/* 로그인한 사람 표시 + 손님에겐 모의투자 숨김 (11-29 가족·지인 함께 쓰기) */
+.sv-who { font-size: 12px; color: var(--muted); margin-right: 6px; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 1; }
+.sv-guest [data-pp-mode], .sv-guest .nav-btn[data-view="paper"], .sv-guest #nav-more-sheet button[data-view="paper"], .sv-guest #view-paper { display: none !important; }
+@media (max-width: 760px) { .sv-who { display: none; } }
 .global-search-wrap {
   position: relative;
   margin-left: auto;

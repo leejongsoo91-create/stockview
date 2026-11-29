@@ -321,6 +321,21 @@ async function _udFlush() {
   } finally { _ud.busy = false; }
   if (changed) _udRefreshViews();
 }
+// 이 브라우저의 내 데이터 주인(SVUID)이 바뀌었으면(같은 PC를 다른 사람이 씀) 이 기기 값을 버리고 서버 것만 — 다른 사람 목록과 섞이지 않게 (11-29).
+// 처음(SVUID 없음)엔 관리자만 예전 브라우저 값을 합치고, 손님은 서버 것만 받는다(관리자가 쓰던 PC의 값이 손님 칸으로 가지 않게).
+function _udClearLocal() {
+  _ud.applying = true;
+  try { for (const k of _UD_KEYS) localStorage.removeItem(k); localStorage.removeItem('SVUD'); } catch {}
+  finally { _ud.applying = false; }
+  _ud.pending.clear();
+}
+function _udOwnerSwitch(uid) {
+  if (!uid) return;
+  let prev = null;
+  try { prev = localStorage.getItem('SVUID'); } catch {}
+  if ((prev && prev !== uid) || (!prev && uid !== 'owner')) _udClearLocal();
+  try { _lsSetRaw.call(localStorage, 'SVUID', uid); } catch {}
+}
 // 저장소들이 들고 있던 값을 버리고 지금 탭을 다시 그림
 function _udRefreshViews() {
   try { WL._tickers = null; } catch {}
@@ -340,7 +355,9 @@ async function _udSync(first) {
   try {
     const r = await fetch('/api/user-data', { cache: 'no-store' });
     if (!r.ok) throw new Error(r.status);
-    srv = (await r.json()).keys || {};
+    const j = await r.json();
+    srv = j.keys || {};
+    _udOwnerSwitch(j.uid);
   } catch {
     _ud.off = true;
     if (first) { _ud.ready = true; }
@@ -379,11 +396,26 @@ document.addEventListener('visibilitychange', () => {
 
 // ── 로그아웃 버튼 (11-29) — 외부 주소(Cloudflare Access 로그인 뒤)로 열었을 때만 보임.
 // 집 안 주소(127.0.0.1·localhost·Tailscale *.ts.net)는 로그인이 없으니 숨김. 누르면 Access 로그아웃 → 로그인 화면.
+// 로그아웃 때 이 브라우저의 내 데이터 사본도 지움 — 남의 PC에 관심종목·포트폴리오가 남지 않게 (서버 것은 그대로).
+// 손님(관리자 아닌 로그인)이면 모의투자 메뉴를 숨기고, 위쪽에 로그인한 이메일 표시 (11-29 가족·지인 함께 쓰기).
 document.addEventListener('DOMContentLoaded', () => {
   const h = location.hostname;
   const local = h === '127.0.0.1' || h === 'localhost' || h.endsWith('.ts.net') || /^\d+\.\d+\.\d+\.\d+$/.test(h);
   const b = document.getElementById('logout-btn');
   if (b && !local) b.hidden = false;
+  if (b) b.addEventListener('click', () => { _udClearLocal(); try { localStorage.removeItem('SVUID'); } catch {} });
+  fetch('/api/me', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(me => {
+    if (!me) return;
+    if (me.email && b) b.title = `${me.email} — 로그아웃 (이 기기의 로그인을 끝냅니다)`;
+    const who = document.getElementById('sv-who');
+    if (who && me.email) { who.textContent = me.email.split('@')[0]; who.title = me.email + (me.owner ? ' (관리자)' : ''); who.hidden = false; }
+    if (!me.owner) {
+      document.body.classList.add('sv-guest');
+      try { if (typeof _pp !== 'undefined' && _pp.on) _ppSetMode(false, true); } catch {}
+      try { _lsSetRaw.call(localStorage, 'PPM', '0'); } catch {}
+      try { if (_currentView === 'paper') switchView('home'); } catch {}
+    }
+  }).catch(() => {});
 });
 
 // ── localStorage 저장소 팩토리 (Watchlist / Portfolio 공용) ─────────────────────
@@ -688,6 +720,7 @@ let _portfolioInited = false;
 let _earningsInited  = false;
 
 function switchView(name) {
+  if (name === 'paper' && document.body.classList.contains('sv-guest')) name = 'home';   // 손님은 모의투자 없음 (11-29)
   _currentView = name;
   document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));

@@ -1,9 +1,9 @@
 """Cloudflare 외부 접속 설정 (11-29, 결정 010) — 다시 실행해도 같은 결과(이미 있으면 고쳐 씀).
 
-만드는 것: 로그인 방법(이메일 코드) · 정책 owner-only(허용 이메일 1개) · 터널 2개와 주소
+만드는 것: 로그인 방법(이메일 코드) · 정책 owner-only(관리자) / family(관리자+손님, 명단 api/access-users.txt — 11-29) · 터널 2개와 주소
   stockview-home: <도메인> → 집 서버 127.0.0.1:5001
   stockview-dev : dev.<도메인> → 개발 CT 127.0.0.1:5001, term.<도메인> → 개발 CT SSH
-· 로그인 문 3개(유지: 앱·개발 화면 30일, 터미널 12시간). 터널 열쇠는 api/cf-tunnel-home.env·cf-tunnel-dev.env(권한 600)에.
+· 로그인 문 3개(유지: 앱·개발 화면 30일, 터미널 12시간) · 로그인 화면 꾸밈 · 앱 설정 api/access-config.json. 터널 열쇠는 api/cf-tunnel-home.env·cf-tunnel-dev.env(권한 600)에.
 읽는 파일(git 제외): api/cloudflare.txt — 1줄 설정용 API 토큰(7일짜리), 2줄 도메인, 3줄 허용 이메일, 4줄 계정 ID.
 토큰 권한: 계정 Cloudflare Tunnel·Access: Apps and Policies·Access: Organizations… 편집, 영역 DNS 편집·Zone 읽기.
 토큰·이메일·터널 열쇠는 출력하지 않는다. 사용: python3 scripts/cf_setup.py  (루트에서)
@@ -31,11 +31,31 @@ idps = cf("GET", f"{A}/access/identity_providers")
 otp = next((x for x in idps if x["type"] == "onetimepin"), None) or cf("POST", f"{A}/access/identity_providers", {"name": "이메일 코드", "type": "onetimepin", "config": {}})
 print("✅ 로그인 방법: 이메일 코드")
 
-# 2) 재사용 정책: 허용 이메일 하나만
-pols = cf("GET", f"{A}/access/policies")
-pol = next((x for x in pols if x["name"] == "owner-only"), None) or cf("POST", f"{A}/access/policies",
-      {"name": "owner-only", "decision": "allow", "include": [{"email": {"email": EMAIL}}]})
-print("✅ 정책 owner-only: 허용 이메일 1개")
+# 2) 사람 명단 → 정책 2개. 관리자(EMAIL, 첫 글자 대문자 표기 포함 — 휴대폰 자판 대비)와 손님(api/access-users.txt).
+#    owner-only = 관리자만(개발 화면·터미널), family = 관리자+손님(앱). 손님 명단은 Access 그룹 stockview-family로.
+def variants(e):
+    lo = e.strip().lower(); loc, dom = lo.split("@")
+    return sorted({lo, loc[:1].upper() + loc[1:] + "@" + dom})
+OWNERS = variants(EMAIL)
+UF = f"{API}/access-users.txt"
+if not os.path.exists(UF):
+    with open(UF, "w", encoding="utf-8") as f:
+        f.write("# StockView 손님 명단 (git 제외) — 한 줄에 '이메일 이름'. 고친 뒤 python3 scripts/cf_setup.py → 집 서버 반영\n"
+                "# 예: friend@naver.com 친구이름\n")
+    os.chmod(UF, 0o600)
+GUESTS = []
+for line in open(UF, encoding="utf-8"):
+    w = line.strip().split()
+    if w and not w[0].startswith("#") and "@" in w[0]:
+        GUESTS += [v for v in variants(w[0]) if v not in OWNERS]
+GUESTS = sorted(set(GUESTS))
+def upsert(kind, name, body):
+    cur = next((x for x in cf("GET", f"{A}/access/{kind}") if x["name"] == name), None)
+    return cf("PUT", f"{A}/access/{kind}/{cur['id']}", body) if cur else cf("POST", f"{A}/access/{kind}", body)
+grp = upsert("groups", "stockview-family", {"name": "stockview-family", "include": [{"email": {"email": e}} for e in OWNERS + GUESTS]})
+pol = upsert("policies", "owner-only", {"name": "owner-only", "decision": "allow", "include": [{"email": {"email": e}} for e in OWNERS]})
+fam = upsert("policies", "family", {"name": "family", "decision": "allow", "include": [{"group": {"id": grp["id"]}}]})
+print(f"✅ 정책 owner-only(관리자) · family(관리자+손님 {len({g.lower() for g in GUESTS})}명)")
 
 # 3) 터널 2개 (집 서버 / 개발 CT) + 주소 연결
 def tunnel(name, ingress, keyfile):
@@ -55,18 +75,30 @@ tunnel("stockview-home", [{"hostname": DOM, "service": "http://127.0.0.1:5001"}]
 tunnel("stockview-dev", [{"hostname": f"dev.{DOM}", "service": "http://127.0.0.1:5001"},
                          {"hostname": f"term.{DOM}", "service": "ssh://127.0.0.1:22"}], f"{API}/cf-tunnel-dev.env")
 
-# 4) 로그인 문(Access 앱) — 앱 30일, 개발 화면 30일, 터미널 12시간
+# 4) 로그인 문(Access 앱) — 앱 30일(관리자+손님), 개발 화면 30일·터미널 12시간(관리자만)
 apps = cf("GET", f"{A}/access/apps")
-def app(name, domain, hours, extra=None):
+AUD = {}
+def app(name, domain, hours, policy):
     body = {"name": name, "domain": domain, "type": "self_hosted", "session_duration": f"{hours}h",
-            "allowed_idps": [otp["id"]], "auto_redirect_to_identity": True, "app_launcher_visible": False,
+            "allowed_idps": [x["id"] for x in idps_use], "auto_redirect_to_identity": len(idps_use) == 1, "app_launcher_visible": False,
             "same_site_cookie_attribute": "lax", "http_only_cookie_attribute": True,
-            "policies": [{"id": pol["id"], "precedence": 1}]}
-    body.update(extra or {})
+            "policies": [{"id": policy["id"], "precedence": 1}]}
     cur = next((x for x in apps if x.get("domain") == domain), None)
-    if cur: cf("PUT", f"{A}/access/apps/{cur['id']}", body)
-    else: cf("POST", f"{A}/access/apps", body)
-    print(f"✅ 로그인 문 {name}: 유지 {hours}시간")
-app("StockView", DOM, 720)
-app("StockView 개발 화면", f"dev.{DOM}", 720)
-app("StockView 터미널", f"term.{DOM}", 12)
+    r = cf("PUT", f"{A}/access/apps/{cur['id']}", body) if cur else cf("POST", f"{A}/access/apps", body)
+    AUD[domain] = r["aud"]
+    print(f"✅ 로그인 문 {name}: 유지 {hours}시간 · {policy['name']}")
+idps_use = [x for x in cf("GET", f"{A}/access/identity_providers") if x["type"] in ("onetimepin", "google")]
+app("StockView", DOM, 720, fam)
+app("StockView 개발 화면", f"dev.{DOM}", 720, pol)
+app("StockView 터미널", f"term.{DOM}", 12, pol)
+
+# 5) 로그인 화면 꾸미기 + 앱이 읽는 설정(api/access-config.json → 집 서버·개발 CT의 api/에 복사)
+o = cf("GET", f"{A}/access/organizations")
+cf("PUT", f"{A}/access/organizations", {"name": "StockView", "auth_domain": o["auth_domain"], "login_design": {
+    "background_color": "#0d1117", "text_color": "#e6edf3", "header_text": "📈 StockView — 내 주식 분석",
+    "footer_text": "허용된 이메일만 들어올 수 있습니다 · 남의 PC에서는 시크릿 창으로 쓰고 🚪 로그아웃"}})
+cfgp = f"{API}/access-config.json"
+with open(cfgp, "w", encoding="utf-8") as f:
+    json.dump({"team": "https://" + o["auth_domain"], "aud": [AUD[DOM], AUD[f"dev.{DOM}"]], "owners": OWNERS}, f, indent=1)
+os.chmod(cfgp, 0o600)
+print("✅ 로그인 화면 꾸밈 · 앱 설정 → api/access-config.json (집 서버 api/에 복사해야 적용)")

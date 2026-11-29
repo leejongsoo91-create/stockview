@@ -1,3 +1,4 @@
+import base64
 import gzip
 import hashlib
 import json
@@ -12,8 +13,8 @@ import threading
 import requests
 from contextlib import closing
 from datetime import date, datetime, timedelta
-from flask import Flask, render_template, jsonify, request, send_from_directory
-from flask_socketio import SocketIO
+from flask import Flask, render_template, jsonify, request, send_from_directory, g
+from flask_socketio import SocketIO, join_room
 from apscheduler.schedulers.background import BackgroundScheduler
 
 from cache import Cache
@@ -104,6 +105,133 @@ def _socket_origins():
 
 
 socketio = SocketIO(app, cors_allowed_origins=_socket_origins(), async_mode="threading", logger=False, engineio_logger=False)
+
+
+# ── 누가 로그인했나 (11-29, 가족·지인 함께 쓰기) ──────────────────────────────────
+# 바깥 주소는 Cloudflare Access가 로그인을 받고, 요청마다 서명된 로그인 증명(Cf-Access-Jwt-Assertion, RS256)을 붙인다.
+# 서버는 그 서명을 Cloudflare 공개키로 검증해 이메일을 얻는다(헤더 흉내 불가). 관리자 이메일이면 'owner', 아니면 손님(uid=이메일).
+# Cloudflare를 거치지 않은 요청(집 안 Tailscale 주소·127.0.0.1)은 내 기기뿐이라 관리자로 본다.
+# Cloudflare를 거쳤는데(Cf-Ray) 증명이 없거나 틀리면 거절 — 새 주소를 로그인 문 없이 터널에 붙이는 실수가 있어도 열리지 않게.
+# 설정은 git 제외 api/access-config.json {team, aud: [로그인 문 태그], owners: [이메일]} — scripts/cf_setup.py가 만든다.
+ACCESS_CONFIG = os.environ.get("STOCKVIEW_ACCESS_CONFIG") or os.path.join(os.path.dirname(__file__), "api", "access-config.json")
+_acc = {"cfg": None, "cfg_at": 0.0, "keys": {}, "keys_at": 0.0}
+_acc_lock = threading.Lock()
+
+
+def _b64u(s: str) -> bytes:
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def _access_cfg() -> dict | None:
+    if time.time() - _acc["cfg_at"] > 60:
+        try:
+            with open(ACCESS_CONFIG, encoding="utf-8") as f:
+                _acc["cfg"] = json.load(f)
+        except (OSError, ValueError):
+            _acc["cfg"] = None
+        _acc["cfg_at"] = time.time()
+    return _acc["cfg"]
+
+
+def _access_key(kid: str):
+    """Cloudflare 공개키(kid별). 1시간 기억, 모르는 kid면 다시 받음(키 교체 대비). 시험용으로 설정에 jwks를 직접 넣을 수 있다."""
+    from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicNumbers
+    cfg = _access_cfg() or {}
+    with _acc_lock:
+        if kid in _acc["keys"] and time.time() - _acc["keys_at"] < 3600:
+            return _acc["keys"][kid]
+        jwks = cfg.get("jwks")
+        if not jwks:
+            try:
+                jwks = requests.get(cfg["team"].rstrip("/") + "/cdn-cgi/access/certs", timeout=8).json()
+            except Exception as e:
+                log.warning(f"Cloudflare 공개키 못 받음: {e}")
+                return _acc["keys"].get(kid)
+        keys = {}
+        for k in jwks.get("keys", []):
+            if k.get("kty") == "RSA":
+                n = int.from_bytes(_b64u(k["n"]), "big"); e = int.from_bytes(_b64u(k["e"]), "big")
+                keys[k.get("kid")] = RSAPublicNumbers(e, n).public_key()
+        _acc["keys"], _acc["keys_at"] = keys, time.time()
+        return keys.get(kid)
+
+
+def _access_claims(tok: str) -> dict | None:
+    """서명·만료·발급처·로그인 문(aud)을 검사한 증명 내용. 하나라도 틀리면 None."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
+    cfg = _access_cfg()
+    if not cfg or not tok or tok.count(".") != 2:
+        return None
+    try:
+        h64, p64, s64 = tok.split(".")
+        head, claims = json.loads(_b64u(h64)), json.loads(_b64u(p64))
+        if head.get("alg") != "RS256":
+            return None
+        key = _access_key(head.get("kid"))
+        if key is None:
+            return None
+        key.verify(_b64u(s64), f"{h64}.{p64}".encode(), padding.PKCS1v15(), hashes.SHA256())
+    except Exception:
+        return None
+    now = time.time()
+    aud = claims.get("aud") or []
+    aud = [aud] if isinstance(aud, str) else aud
+    if claims.get("exp", 0) < now - 30 or claims.get("nbf", 0) > now + 30:
+        return None
+    if claims.get("iss", "").rstrip("/") != cfg.get("team", "").rstrip("/") or not set(aud) & set(cfg.get("aud") or []):
+        return None
+    return claims if claims.get("email") else None
+
+
+def current_user() -> dict:
+    """{uid, email, owner, via} — uid는 내 데이터 칸 이름('owner' 또는 손님 이메일). 거절이면 uid None."""
+    if "sv_user" in g:
+        return g.sv_user
+    tok = request.headers.get("Cf-Access-Jwt-Assertion")
+    if not tok and not request.headers.get("Cf-Ray"):
+        u = {"uid": "owner", "email": None, "owner": True, "via": "local"}
+    else:
+        c = _access_claims(tok)
+        if not c:
+            u = {"uid": None, "email": None, "owner": False, "via": "cloudflare"}
+        else:
+            email = c["email"].strip().lower()
+            owner = email in {o.lower() for o in (_access_cfg() or {}).get("owners", [])}
+            u = {"uid": "owner" if owner else email, "email": email, "owner": owner, "via": "cloudflare"}
+    g.sv_user = u
+    return u
+
+
+@app.before_request
+def _access_gate():
+    """Cloudflare를 거친 요청은 검증된 로그인 증명이 있어야만 (없으면 403). 관리자 전용 주소는 손님 거절."""
+    u = current_user()
+    if u["uid"] is None:
+        return jsonify({"error": "로그인 증명이 없거나 올바르지 않음"}), 403
+    if not u["owner"] and request.path.startswith(_OWNER_ONLY):
+        return jsonify({"error": "관리자 전용"}), 403
+
+
+_OWNER_ONLY = ("/api/paper/",)          # 손님 금지 — 모의투자(12-03 뒤 사람별 계좌로 바꿀 때 뺀다)
+_owner_sids: set = set()                # 관리자 화면의 실시간 연결 — 모의투자 체결·계좌 알림은 여기로만
+
+
+@socketio.on("connect")
+def _on_connect(*_a):
+    u = current_user()
+    if u["uid"] is None:
+        return False                    # 증명 없는 실시간 연결 거절
+    if u["owner"]:
+        join_room("owner")
+        _owner_sids.add(request.sid)
+
+
+@app.route("/api/me")
+def me_api():
+    """지금 로그인한 사람 — 화면이 이메일 표시·관리자 전용 메뉴 숨김에 쓴다."""
+    u = current_user()
+    return jsonify({"email": u["email"], "owner": u["owner"], "via": u["via"]})
 cache    = Cache()
 
 # ── 응답 압축(gzip) ───────────────────────────────────────────────────────────
@@ -174,7 +302,10 @@ def _emit_worker():
     while True:
         event, data = _emit_queue.get()
         try:
-            socketio.emit(event, data)
+            if str(event).startswith("paper_"):          # 모의투자 체결·계좌는 관리자 화면에만 (11-29 손님 받기)
+                socketio.emit(event, data, to="owner")
+            else:
+                socketio.emit(event, data)
         except Exception as e:
             log.debug(f"emit 오류 ({event}): {e}")
 
@@ -364,6 +495,7 @@ def _on_rt_subscribe(data):
 def _on_rt_disconnect(*_args):
     with _rt_lock:
         _rt_subs.pop(request.sid, None)
+    _owner_sids.discard(request.sid)
 
 
 def _rt_patch_rows(key: str, quotes: dict, is_kr: bool):
@@ -2497,6 +2629,8 @@ def _pp_sessions_now() -> list[dict]:
 
 @socketio.on("paper_watch")
 def _on_paper_watch(data):
+    if request.sid not in _owner_sids:     # 손님은 모의투자 없음
+        return
     d = data or {}
     code = df.kr_code(str(d.get("code") or "")) or None
     with _pp_lock:
@@ -2504,7 +2638,7 @@ def _on_paper_watch(data):
 
 
 # ── 내 데이터 서버 저장 (11-29, 🌐 어디서든 쓰고 개발하기 2단계) ─────────────────
-# 관심종목·포트폴리오·북마크·알림·그리기·프리셋을 집 서버 data/user.sqlite에 — 어느 기기·주소에서 열어도 같게.
+# 관심종목·포트폴리오·북마크·알림·그리기·프리셋을 집 서버 data/user.sqlite에 — 어느 기기·주소에서 열어도 같게. 11-29부터 사람별(current_user).
 # 화면은 지금처럼 localStorage를 읽고 쓰고, main.js가 아래 키만 서버와 맞춘다(키·형식 그대로). 화면 설정(탭·접힘·테마)은 기기별.
 # 작업 PC 5001(사용자 메인)은 집 서버로 그대로 넘긴다. 시험 서버(5002~)는 자기 파일(STOCKVIEW_USER_DB)이라 실제 데이터를 안 건드린다.
 USER_DB = os.environ.get("STOCKVIEW_USER_DB") or os.path.join(os.path.dirname(__file__), "data", "user.sqlite")
@@ -2528,9 +2662,17 @@ def _user_remote() -> str | None:
 
 
 def _user_con():
+    """사람별 칸 ukv(uid, key) — uid는 'owner'(관리자) 또는 손님 이메일 (11-29). 예전 한 벌짜리 kv는 관리자 것으로 한 번 옮긴다."""
     con = sqlite3.connect(USER_DB, timeout=10)
-    con.execute("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, ts INTEGER NOT NULL, dev TEXT)")
+    con.execute("CREATE TABLE IF NOT EXISTS ukv (uid TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, ts INTEGER NOT NULL, dev TEXT,"
+                " PRIMARY KEY (uid, key))")
     con.execute("CREATE TABLE IF NOT EXISTS hist (key TEXT, value TEXT, ts INTEGER, dev TEXT)")
+    if "uid" not in [r[1] for r in con.execute("PRAGMA table_info(hist)")]:
+        con.execute("ALTER TABLE hist ADD COLUMN uid TEXT NOT NULL DEFAULT 'owner'")
+    if con.execute("SELECT name FROM sqlite_master WHERE name='kv'").fetchone():
+        with con:
+            con.execute("INSERT OR IGNORE INTO ukv SELECT 'owner', key, value, ts, dev FROM kv")
+            con.execute("ALTER TABLE kv RENAME TO kv_old_single")      # 지우지 않고 이름만 (되돌리기용)
     return con
 
 
@@ -2544,9 +2686,11 @@ def user_data_get():
             return (r.content, r.status_code, {"Content-Type": "application/json"})
         except Exception as e:
             return jsonify({"error": f"집 서버 연결 실패: {e}"[:200]}), 503
+    uid = current_user()["uid"]
     with _user_lock, closing(_user_con()) as con:
-        rows = con.execute("SELECT key, value, ts FROM kv").fetchall()
-    return jsonify({"keys": {k: {"value": v, "ts": t} for k, v, t in rows if k in USER_KEYS}, "now": int(time.time() * 1000)})
+        rows = con.execute("SELECT key, value, ts FROM ukv WHERE uid=?", (uid,)).fetchall()
+    return jsonify({"keys": {k: {"value": v, "ts": t} for k, v, t in rows if k in USER_KEYS}, "uid": uid,
+                    "now": int(time.time() * 1000)})
 
 
 @app.route("/api/user-data/<key>", methods=["PUT"])
@@ -2572,8 +2716,9 @@ def user_data_put(key: str):
     except ValueError:
         return jsonify({"error": "JSON 아님"}), 400
     dev = (request.headers.get("X-SV-Device") or "")[:40]
+    uid = current_user()["uid"]
     with _user_lock, closing(_user_con()) as con, con:
-        cur = con.execute("SELECT value, ts FROM kv WHERE key=?", (key,)).fetchone()
+        cur = con.execute("SELECT value, ts FROM ukv WHERE uid=? AND key=?", (uid, key)).fetchone()
         if cur and cur[1] > seen:
             if cur[0] == value:
                 return jsonify({"ts": cur[1], "same": True})
@@ -2582,10 +2727,10 @@ def user_data_put(key: str):
             return jsonify({"ts": cur[1], "same": True})
         ts = max(int(time.time() * 1000), (cur[1] + 1) if cur else 0)
         if cur:
-            con.execute("INSERT INTO hist VALUES (?,?,?,?)", (key, cur[0], cur[1], dev))
-            con.execute("DELETE FROM hist WHERE key=? AND rowid NOT IN (SELECT rowid FROM hist WHERE key=? ORDER BY ts DESC LIMIT ?)",
-                        (key, key, _USER_HIST_KEEP))
-        con.execute("INSERT OR REPLACE INTO kv VALUES (?,?,?,?)", (key, value, ts, dev))
+            con.execute("INSERT INTO hist (key, value, ts, dev, uid) VALUES (?,?,?,?,?)", (key, cur[0], cur[1], dev, uid))
+            con.execute("DELETE FROM hist WHERE uid=? AND key=? AND rowid NOT IN"
+                        " (SELECT rowid FROM hist WHERE uid=? AND key=? ORDER BY ts DESC LIMIT ?)", (uid, key, uid, key, _USER_HIST_KEEP))
+        con.execute("INSERT OR REPLACE INTO ukv VALUES (?,?,?,?,?)", (uid, key, value, ts, dev))
     return jsonify({"ts": ts})
 
 
