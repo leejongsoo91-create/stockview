@@ -31,6 +31,7 @@
 - **관리자 인증 앱 등록·재등록**: 로그인 페이지가 등록 전 본인 확인 코드를 보내는데 메일 대신 집 서버 `/var/lib/authelia/notification.txt`에 적힘 → 그 코드를 넣고 QR 등록
 - **잠긴 사람 풀기**: 30분 기다리거나 `authelia storage user ...`/서비스 재시작은 하지 않음(로그인 기록 보존) — 급하면 대시보드에서 이메일 코드 켜기(`--both`)
 - **로그인 페이지가 죽으면**: 바깥 주소로 새 로그인이 안 됨(이미 로그인한 기기는 30일 유지). 집 안 Tailscale 주소는 로그인 없이 됨. 급하면 `cf_setup.py --both`로 이메일 코드 함께
+- **로그아웃(🚪)**: `login.<도메인>/logout?rd=<지금 주소>/cdn-cgi/access/logout` — Authelia 로그인 기억을 먼저 지우고 Cloudflare 로그인까지 지운다(11-29). Cloudflare 것만 지우면 Authelia 기억(안 쓰면 1일·최대 7일, 기억하기 30일)이 남아 같은 브라우저에서 비밀번호 없이 다시 들어와졌다. Authelia는 같은 도메인 아래 주소만 `rd`로 보내 줌(`/api/logout` safeTargetURL). 남의 PC에서는 그래도 시크릿 창 + 기억하기 체크 안 함을 권함
 - 설정 바꾸기: `scripts/auth_setup.py`의 설정 틀을 고치고 `config` → 집 서버 `systemctl restart authelia`
 
 ## 바꿀 조건

@@ -395,14 +395,21 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // ── 로그아웃 버튼 (11-29) — 외부 주소(Cloudflare Access 로그인 뒤)로 열었을 때만 보임.
-// 집 안 주소(127.0.0.1·localhost·Tailscale *.ts.net)는 로그인이 없으니 숨김. 누르면 Access 로그아웃 → 로그인 화면.
+// 집 안 주소(127.0.0.1·localhost·Tailscale *.ts.net)는 로그인이 없으니 숨김.
+// 누르면 로그인 페이지(Authelia, login.<도메인>) 기억을 먼저 지우고 → Cloudflare 로그인도 지움 (11-29, 결정 011).
+// Cloudflare 것만 지우면 Authelia 기억(최대 7일)이 남아 다음 사람이 비밀번호 없이 들어올 수 있었다. 도메인은 코드에 안 씀 — 지금 주소에서 계산.
 // 로그아웃 때 이 브라우저의 내 데이터 사본도 지움 — 남의 PC에 관심종목·포트폴리오가 남지 않게 (서버 것은 그대로).
 // 손님(관리자 아닌 로그인)이면 모의투자 메뉴를 숨기고, 위쪽에 로그인한 이메일 표시 (11-29 가족·지인 함께 쓰기).
 document.addEventListener('DOMContentLoaded', () => {
   const h = location.hostname;
   const local = h === '127.0.0.1' || h === 'localhost' || h.endsWith('.ts.net') || /^\d+\.\d+\.\d+\.\d+$/.test(h);
   const b = document.getElementById('logout-btn');
-  if (b && !local) b.hidden = false;
+  if (b && !local) {
+    b.hidden = false;
+    const base = h.replace(/^(dev|term)\./, '');
+    const cfLogout = `${location.origin}/cdn-cgi/access/logout`;
+    b.href = `https://login.${base}/logout?rd=${encodeURIComponent(cfLogout)}`;
+  }
   if (b) b.addEventListener('click', () => { _udClearLocal(); try { localStorage.removeItem('SVUID'); } catch {} });
   fetch('/api/me', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(me => {
     if (!me) return;
