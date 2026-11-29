@@ -50,6 +50,11 @@ npx -y playwright@1.65.0-alpha-2026-10-30 screenshot --browser chromium \
 ```
 찍은 PNG는 Read 도구로 열어 눈으로 확인한다.
 
+**개발 CT(집 Proxmox `dev`)에서는** MCP 없이 이미 설치된 Playwright로 찍는다 (Playwright 1.49 + 한글 글꼴 — 한글이 제대로 보임, 11-30):
+```bash
+node ~/.local/share/sv-playwright/shot.js http://127.0.0.1:5001/ /tmp/home.png [탭이름]   # 오류 건수도 출력
+```
+
 ## 4. 보고
 
 - 결과보고서 "테스트 결과"에 API 실측값과 화면 확인 결과를 분리해서 적는다
