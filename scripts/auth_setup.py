@@ -3,6 +3,7 @@
   python3 scripts/auth_setup.py config        집 서버 /etc/authelia 설정·비밀값(없을 때만 새로) + Cloudflare용 OIDC 열쇠(api/authelia-oidc.txt)
   python3 scripts/auth_setup.py users         명단 → Authelia 아이디 맞추기 (새 사람은 첫 비밀번호 만들어 api/auth-passwords.txt에, 명단에서 빠진 사람은 삭제)
   python3 scripts/auth_setup.py reset <아이디>  비밀번호 다시 만들기 (api/auth-passwords.txt에)
+  python3 scripts/auth_setup.py apply         api/auth-passwords.txt에서 사용자가 고친 비밀번호 적용 (아이디마다 마지막 줄)
 
 아이디 = 이메일 @ 앞부분(소문자). 로그인 때 이메일로도 됨. 관리자(api/cloudflare.txt 3줄)는 그룹 admins → 비밀번호 + 인증 앱(TOTP),
 손님(api/access-users.txt)은 guests → 비밀번호만. 비밀번호는 화면에 출력하지 않고 집 서버엔 argon2 해시로만 저장.
@@ -188,12 +189,39 @@ def users(reset: str | None = None):
     print(f"✅ 아이디 {len(out)}개 (관리자 1 · 손님 {len(out) - 1}) | 새 비밀번호 {len(made)}개 → api/auth-passwords.txt | 삭제 {len(gone)}개")
 
 
+def apply_file():
+    """api/auth-passwords.txt에서 사용자가 고친 비밀번호를 적용 (아이디마다 마지막 줄). 8자 미만은 건너뜀. 적용 뒤 해시로 다시 확인."""
+    import re
+    latest = {}
+    for line in open(PWFILE, encoding="utf-8"):
+        m = re.search(r"아이디\s+(\S+)\s+비밀번호\s+(\S+)", line)
+        if m and not line.strip().startswith("#"):
+            latest[m.group(1).lower()] = m.group(2)
+    d = json.loads(ssh("cat /etc/authelia/users.yml"))
+    done = []
+    for u, pw in latest.items():
+        if u not in d["users"]:
+            print(f"⚠️ {u[:3]}***: 아이디가 없어 건너뜀"); continue
+        if len(pw) < 8:
+            print(f"⚠️ {u[:3]}***: 8자 미만이라 건너뜀"); continue
+        d["users"][u]["password"] = hash_on_home("argon2", pw)
+        done.append(u)
+    ssh("cat > /etc/authelia/users.yml.new && chown authelia:authelia /etc/authelia/users.yml.new && chmod 600 /etc/authelia/users.yml.new"
+        " && mv /etc/authelia/users.yml.new /etc/authelia/users.yml", stdin=json.dumps(d, ensure_ascii=False, indent=1))
+    for u in done:   # 저장된 해시가 파일의 비밀번호와 맞는지
+        h = json.loads(ssh("cat /etc/authelia/users.yml"))["users"][u]["password"]
+        out = ssh(f"authelia crypto hash validate --password \"$(cat)\" -- '{h}' 2>&1 || true", stdin=latest[u])
+        print(f"{'✅' if 'matches the digest' in out.lower() else '❌'} {u[:3]}***: 비밀번호 적용 {'확인' if 'matches the digest' in out.lower() else '— ' + out.strip()[:120]}")
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "config":
         config()
     elif cmd == "users":
         users()
+    elif cmd == "apply":
+        apply_file()
     elif cmd == "reset" and len(sys.argv) > 2:
         users(reset=sys.argv[2].lower())
     else:
