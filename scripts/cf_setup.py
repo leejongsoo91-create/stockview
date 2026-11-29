@@ -2,7 +2,7 @@
 
 만드는 것: 로그인 방법(이메일 코드) · 정책 owner-only(관리자) / family(관리자+손님, 명단 api/access-users.txt — 11-29) · 터널 2개와 주소
   stockview-home: <도메인> → 집 서버 127.0.0.1:5001
-  stockview-dev : dev.<도메인> → 개발 CT 127.0.0.1:5001, term.<도메인> → 개발 CT SSH
+  stockview-dev : dev.<도메인> → 개발 CT 127.0.0.1:5001, term.<도메인> → 개발 CT SSH(브라우저 터미널·짧은 수명 인증서)
 · 로그인 문 3개(유지: 앱·개발 화면 30일, 터미널 12시간) · 로그인 화면 꾸밈 · 앱 설정 api/access-config.json. 터널 열쇠는 api/cf-tunnel-home.env·cf-tunnel-dev.env(권한 600)에.
 읽는 파일(git 제외): api/cloudflare.txt — 1줄 설정용 API 토큰(7일짜리), 2줄 도메인, 3줄 허용 이메일, 4줄 계정 ID.
 토큰 권한: 계정 Cloudflare Tunnel·Access: Apps and Policies·Access: Organizations… 편집, 영역 DNS 편집·Zone 읽기.
@@ -79,14 +79,15 @@ tunnel("stockview-dev", [{"hostname": f"dev.{DOM}", "service": "http://127.0.0.1
 # 4) 로그인 문(Access 앱) — 앱 30일(관리자+손님), 개발 화면 30일·터미널 12시간(관리자만)
 apps = cf("GET", f"{A}/access/apps")
 AUD = {}
-def app(name, domain, hours, policy):
-    body = {"name": name, "domain": domain, "type": "self_hosted", "session_duration": f"{hours}h",
+def app(name, domain, hours, policy, kind="self_hosted"):
+    body = {"name": name, "domain": domain, "type": kind, "session_duration": f"{hours}h",
             "allowed_idps": [x["id"] for x in idps_use], "auto_redirect_to_identity": len(idps_use) == 1, "app_launcher_visible": False,
             "same_site_cookie_attribute": "lax", "http_only_cookie_attribute": True,
             "policies": [{"id": policy["id"], "precedence": 1}]}
     cur = next((x for x in apps if x.get("domain") == domain), None)
     r = cf("PUT", f"{A}/access/apps/{cur['id']}", body) if cur else cf("POST", f"{A}/access/apps", body)
     AUD[domain] = r["aud"]
+    return r
     print(f"✅ 로그인 문 {name}: 유지 {hours}시간 · {policy['name']}")
 # 로그인 방법: StockView 로그인(Authelia, api/authelia-oidc.txt가 있으면) 하나로 바로 이동. --both면 이메일 코드도 함께(선택 화면) — 시험·비상용
 oidc_secret = open(f"{API}/authelia-oidc.txt", encoding="utf-8").read().split()[0] if os.path.exists(f"{API}/authelia-oidc.txt") else None
@@ -105,7 +106,16 @@ if not idps_use or "--both" in sys.argv:
     idps_use += [x for x in all_idps if x["type"] in ("onetimepin", "google")]
 app("StockView", DOM, 720, fam)
 app("StockView 개발 화면", f"dev.{DOM}", 720, pol)
-app("StockView 터미널", f"term.{DOM}", 12, pol)
+term = app("StockView 터미널", f"term.{DOM}", 12, pol, kind="ssh")   # ssh = 브라우저 안에서 터미널을 그림(Cloudflare 브라우저 SSH)
+# 터미널은 비밀번호 대신 짧은 수명 인증서로 들어간다 — 이 로그인 문의 인증서 CA 공개키를 개발 CT /etc/ssh/ca.pub에 넣는다(결정 010).
+# 서버 사용자 이름 = 로그인 이메일의 @ 앞부분이어야 한다(Cloudflare 규칙).
+try:
+    ca = cf("GET", f"{A}/access/apps/{term['id']}/ca")
+except SystemExit:
+    ca = cf("POST", f"{A}/access/apps/{term['id']}/ca")
+with open(f"{API}/term-ca.pub", "w", encoding="utf-8") as f:
+    f.write(ca["public_key"].strip() + "\n")
+print("✅ 터미널 인증서 CA → api/term-ca.pub (개발 CT /etc/ssh/ca.pub와 같아야 함)")
 
 # 5) 로그인 화면 꾸미기 + 앱이 읽는 설정(api/access-config.json → 집 서버·개발 CT의 api/에 복사)
 o = cf("GET", f"{A}/access/organizations")

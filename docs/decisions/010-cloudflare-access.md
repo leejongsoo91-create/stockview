@@ -45,5 +45,20 @@
 - 손님 코드 메일이 안 올 때(11-29 네이버): 로그인 화면이 'Enter your code'면 Cloudflare는 보낸 것 → 네이버 스팸메일함·전체메일, 보낸 사람 `noreply@notify.cloudflare.com`(영어), 1~3분 뒤 Resend, 허용 주소에 추가. 'does not have access'면 명단과 주소가 다름. 그래도 안 되면 Gmail·다음 주소로
 - 한도: Access 무료 50명, Google 테스트 사용자 100명. 시세·뉴스는 관리자 키를 함께 씀(대부분 서버 캐시) — 손님이 늘어 Finnhub 분당 60회에 닿으면 캐시를 늘린다
 
+## 11-30 추가: 개발 CT (4단계) — 작업은 개발 CT 한 곳, 기기마다 붙는 문만 다르게
+- **개발 CT**: Proxmox CT 102 `dev`(Ubuntu 24.04, 4코어·4GB·30GB, 부팅 시 시작). 사용자 = 관리자 이메일 @ 앞부분(브라우저 터미널 인증서 규칙), sudo 가능. 저장소 `~/stockview`, `stockview.service`(이 사용자, 127.0.0.1:5001), `cloudflared-dev.service`(터널 `stockview-dev`), 자동 보안 업데이트(cloudflared 포함)
+- **독립 서버**(사용자 결정 11-29): Tailscale 없음, `api/home-server-url.txt` 없음 → 내 데이터·모의투자는 개발 CT 안에만, 조건검색·번역 안 함. 시세·뉴스는 스스로 받음. 실제 데이터를 잘못 바꿀 일이 없게. 키는 앱에 필요한 것만(Cloudflare 설정 토큰·집 터널 열쇠·로그인 비밀번호 파일 제외)
+- **붙는 문** (어느 문이든 같은 herdr 작업 공간 🤖 Claude · 🖥 개발 서버 기록 · 🔧 명령, 여러 기기 동시 가능)
+  | 기기 | 방법 |
+  |---|---|
+  | 작업 PC | herdr 원격 머신 **🛠 개발 서버**(`herdr machine add sv-dev`), 또는 `ssh sv-dev` (WSL `~/.ssh/config`, 집 안) — 대화형 SSH는 `.bashrc`가 herdr에 자동 연결(실패하면 일반 셸) |
+  | 휴대폰 | Claude 앱 **Remote Control** — 개발 CT에서 `claude --remote-control "StockView 개발"` (구독 로그인, 나가는 연결만) |
+  | 남의 PC (비상용, 사용자 결정 11-30) | 브라우저 터미널 `term.<도메인>` — Access 앱 type `ssh`(브라우저 SSH) + 짧은 수명 인증서(앱 CA 공개키 → 개발 CT `/etc/ssh/ca.pub`, `TrustedUserCAKeys`, `cf_setup.py`가 `api/term-ca.pub`에도 저장). 관리자만·12시간 |
+- **개발 CT의 권한** (열쇠마다 범위를 좁힘)
+  - GitHub: 저장소 배포 키 `stockview-dev-ct`(읽기·쓰기, 이 저장소만) — `~/.ssh/id_github_stockview`, origin은 `git@github.com:…`
+  - 집 서버: `~/.ssh/id_sv_ops` → 집 서버 root `authorized_keys`에 `from="집 안 대역",command="/usr/local/bin/sv-gate",restrict`. 허용 명령만: `ssh sv-home version|status|deploy|deploy-norestart|logs N` (그 외 거절, `journalctl -t sv-gate`에 남음). 리셋 훅의 버전 확인 명령도 받음
+  - 감시 CT: 같은 열쇠 → `/usr/local/bin/sv-read` — 점검 결과 읽기(`server_check.py --report`가 보내는 명령) 하나만
+- 아직 작업 PC에 남은 것(12-03 뒤 옮김): QA 창, 대시보드 커밋 기록 훅(LEE0011·`DEV_LOG_SECRET`)
+
 ## 바꿀 조건
 - Access 무료 한도(50명)·정책이 바뀌어 요금이 생기면 재검토. 도메인 갱신 가격이 크게 오르면 다른 등록 업체로 옮김(네임서버만 Cloudflare 유지)
