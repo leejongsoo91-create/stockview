@@ -1,0 +1,40 @@
+# 010. 외부 접속 — Cloudflare Tunnel + Access (Tailscale 없이 어느 기기에서나)
+
+- 상태: **확정** (2026-11-29) — [006](006-home-server-tailscale.md)의 "Tailscale 사설망으로만"에 바깥 통로를 더함. Tailscale 주소는 예비 통로·서버 사이 연결로 그대로 둔다. [001](001-local-only-access.md)의 `127.0.0.1` 바인딩·공유기 포트 안 열기는 유지
+- 배경: 사용자 요청 "모든 작업 데이터는 집 서버에서, 어떤 기기·어느 장소에서든 쓰고 개발까지, Tailscale 없이" (🌐 어디서든 쓰고 개발하기 3단계)
+
+## 결정
+- 앱에 로그인이 없으므로 **로그인을 Cloudflare Access가 앱 앞에서 맡는다.** 허용 이메일 1개만, 이메일로 받는 6자리 코드(One-time PIN). 로그인 안 한 요청은 집 서버까지 오지 않는다
+- 집 서버는 Cloudflare로 **나가는 연결(터널)만** 만든다 — 공유기 포트 안 엶, 집 IP 안 드러남, 앱은 `127.0.0.1:5001` 그대로
+- 도메인은 Cloudflare에서 산 유료 도메인 1개(연 약 $10.44, 자동 갱신). **도메인·팀 이름은 저장소가 공개라 코드·문서에 쓰지 않는다** — git 제외 `api/` 파일에만
+
+## 이유 (비교)
+| 방법 | 판단 |
+|------|------|
+| **Cloudflare Tunnel + Access** | ✅ 로그인을 검증된 서비스가 앱 앞에서 막음, 같은 로그인으로 개발 화면·터미널도 보호, 무료(도메인만 유료) |
+| Tailscale Funnel + 앱 로그인 직접 구현 | ❌ 로그인 검사를 빠뜨린 API 하나가 그대로 인터넷에 열림 — 기능을 자주 더하는 앱이라 위험이 계속 따라다님 |
+| ngrok 무료 | ❌ 월 1GB·요청 2만 건 — 실시간 화면(수급 3초)이 하루 이틀에 넘음 |
+| 무료 도메인(DigitalPlat·eu.org) | ❌ 정문 주소의 실제 주인이 작은 무료 서비스(중단 위험), eu.org는 승인 수개월 |
+| 공유기 포트포워딩 | ❌ 결정 006에서 제외 |
+
+## 구성 (11-29 설정 — `scripts/cf_setup.py`로 다시 만들 수 있음)
+| 주소 | 터널 → 대상 | 로그인 유지 |
+|------|------|------|
+| `<도메인>` | `stockview-home` → 집 서버 `127.0.0.1:5001` | 30일 (720h) |
+| `dev.<도메인>` | `stockview-dev` → 개발 CT `127.0.0.1:5001` (4단계에 연결) | 30일 |
+| `term.<도메인>` | `stockview-dev` → 개발 CT SSH (브라우저 터미널, 4단계) | **12시간** — 서버를 직접 다루는 가장 강한 권한 |
+- Access: 정책 `owner-only`(허용 이메일 1개) 재사용, 로그인 방법 이메일 코드만(바로 이메일 입력 화면), 쿠키 HttpOnly·SameSite=Lax, 앱 목록(App Launcher)에 안 보임
+- 집 서버: `cloudflared-stockview.service`(systemd, DynamicUser·NoNewPrivileges, `--no-autoupdate`) — 터널 열쇠는 `/etc/cloudflared/tunnel.env`(root 600, 환경 변수로 넘겨 명령줄·프로세스 목록에 안 보임)
+- 앱: 실시간 연결(Socket.IO) 허용 출처를 git 제외 `api/allowed-origins.txt` + 로컬로 제한(다른 사이트가 로그인된 브라우저로 몰래 연결 못 하게), 외부 주소로 열면 헤더에 🚪 로그아웃(`/cdn-cgi/access/logout`)
+- 파일(git 제외): `api/cloudflare.txt`(설정용 API 토큰 7일·도메인·허용 이메일·계정 ID — **평소엔 만료된 상태가 안전**, 바꿀 일 있을 때 7일짜리 새로 발급), `api/cf-tunnel-home.env`·`cf-tunnel-dev.env`(터널 열쇠, 600)
+
+## 운영
+- **휴대폰 분실·남의 PC에서 로그아웃 깜빡**: Cloudflare Zero Trust → 사용자(Users)에서 그 세션 끊기(Revoke) → 다음 접속부터 다시 로그인
+- **바깥 통로만 끄기**: 집 서버 `systemctl disable --now cloudflared-stockview` (Tailscale 주소는 그대로)
+- **터널 열쇠가 새었을 때**: 대시보드에서 터널 열쇠 갱신(Refresh token) → `cf_setup.py` 다시 실행 → 집 서버 `/etc/cloudflared/tunnel.env` 교체
+- 허용 이메일 바꾸기: `api/cloudflare.txt` 3줄 고치고(새 토큰) `cf_setup.py` — 정책 `owner-only`를 고쳐 씀(현재 스크립트는 이름이 있으면 새로 안 만듦 → 대시보드 Access → 정책에서 직접 고치는 편이 빠름)
+- PC방 등 일회성: 시크릿 창 + 이메일 코드(Google 로그인 쓰지 않음) → 끝나면 🚪 로그아웃 → 창 닫기. 터미널은 12시간 뒤 저절로 끊김
+- Cloudflare 장애 때: Tailscale 주소로 접속(006)
+
+## 바꿀 조건
+- Access 무료 한도(50명)·정책이 바뀌어 요금이 생기면 재검토. 도메인 갱신 가격이 크게 오르면 다른 등록 업체로 옮김(네임서버만 Cloudflare 유지)
