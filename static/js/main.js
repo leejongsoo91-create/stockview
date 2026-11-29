@@ -230,6 +230,153 @@ async function api(path) {
   return r.json();
 }
 
+// ── 내 데이터 서버 저장 (11-29) ───────────────────────────────────────────────────
+// 화면 코드는 지금처럼 localStorage를 읽고 쓴다. 여기서 아래 키만 집 서버(/api/user-data)와 맞춘다 — 키·형식 그대로.
+//  · 열 때: 서버 값을 받아 이 기기 값과 비교 → 서버가 새로우면 받고, 이 기기에서 바꾼 게 아직 안 올라갔으면 올림.
+//    이 기기에서 처음 맞출 때(예전 브라우저 값이 있을 때)는 둘을 합쳐 올린다(지우지 않음).
+//  · 바꿀 때: setItem을 가로채 0.6초 뒤 올림. 다른 기기가 먼저 바꿨으면(409) 합쳐서 다시 올림.
+//  · 다시 볼 때(탭 전환·화면 켜기): 서버가 새로우면 받아 화면을 다시 그림.
+//  서버에 못 닿으면 이 기기에만 저장하고(바뀐 표시 SVUD.dirty) 다음에 연결되면 올린다.
+// 기기별 기록 SVUD = {ts: {키: 마지막으로 맞춘 서버 시각}, dirty: {키: 1}}, 기기 이름 SVDEV (기록용).
+const _UD_KEYS = ['stockview_watchlist', 'stockview_watchlist_groups', 'stockview_watchlist_group_names', 'stockview_watchlist_notes',
+  'stockview_portfolio', 'stockview_portfolio_groups', 'stockview_portfolio_group_names', 'stockview_portfolio_notes',
+  'pt_history', 'stockview_news_bookmarks', 'stockview_price_alerts', 'stockview_chart_drawings', 'sc_presets'];
+const _ud = { ready: false, off: false, applying: false, pending: new Set(), timer: null, busy: false };
+const _lsSetRaw = Storage.prototype.setItem;
+function _udMeta() {
+  try { const m = JSON.parse(localStorage.getItem('SVUD') || '{}'); return { ts: m.ts || {}, dirty: m.dirty || {} }; }
+  catch { return { ts: {}, dirty: {} }; }
+}
+function _udMetaSave(m) { try { _lsSetRaw.call(localStorage, 'SVUD', JSON.stringify(m)); } catch {} }
+function _udDev() {
+  let d = null;
+  try { d = localStorage.getItem('SVDEV'); } catch {}
+  if (!d) {
+    d = (/Mobi|Android|iPhone/.test(navigator.userAgent) ? 'm-' : 'pc-') + Math.random().toString(36).slice(2, 8);
+    try { _lsSetRaw.call(localStorage, 'SVDEV', d); } catch {}
+  }
+  return d;
+}
+Storage.prototype.setItem = function (k, v) {
+  _lsSetRaw.call(this, k, v);
+  if (this === window.localStorage && !_ud.applying && _UD_KEYS.includes(k)) {
+    const m = _udMeta(); m.dirty[k] = 1; _udMetaSave(m);
+    _ud.pending.add(k);
+    clearTimeout(_ud.timer);
+    _ud.timer = setTimeout(_udFlush, 600);
+  }
+};
+// 두 값 합치기 — 목록은 겹치는 것 빼고 더함, 객체는 키별로 (win 쪽이 이김). 손익 기록(pt_history)은 시각 순 200개.
+function _udMerge(key, winRaw, loseRaw) {
+  let w, l;
+  try { w = JSON.parse(winRaw); l = JSON.parse(loseRaw); } catch { return winRaw; }
+  if (Array.isArray(w) && Array.isArray(l)) {
+    const id = x => (x && typeof x === 'object') ? String(x.id ?? x.name ?? x.ts ?? JSON.stringify(x)) : JSON.stringify(x);
+    const seen = new Set(w.map(id));
+    let out = w.concat(l.filter(x => !seen.has(id(x))));
+    if (key === 'pt_history') out = out.sort((a, b) => (a.ts || 0) - (b.ts || 0)).slice(-200);
+    return JSON.stringify(out);
+  }
+  if (w && l && typeof w === 'object' && typeof l === 'object') return JSON.stringify({ ...l, ...w });
+  return winRaw;
+}
+function _udApply(key, raw) {
+  _ud.applying = true;
+  try { localStorage.setItem(key, raw); } finally { _ud.applying = false; }
+}
+async function _udPut(key, value, base) {
+  const r = await fetch('/api/user-data/' + encodeURIComponent(key), {
+    method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-SV-Device': _udDev() },
+    body: JSON.stringify({ value, base }),
+  });
+  return { status: r.status, d: await r.json().catch(() => ({})) };
+}
+async function _udFlush() {
+  if (!_ud.ready || _ud.busy || !_ud.pending.size) return;
+  _ud.busy = true;
+  let changed = false;
+  try {
+    for (const key of [..._ud.pending]) {
+      _ud.pending.delete(key);
+      const m = _udMeta();
+      let value = localStorage.getItem(key);
+      if (value == null) continue;
+      let res = null;
+      try {
+        res = await _udPut(key, value, m.ts[key] || 0);
+        if (res.status === 200 && res.d.conflict) {        // 다른 기기가 먼저 바꿈 → 이 기기 것이 이기게 합쳐 다시
+          value = _udMerge(key, value, res.d.value);
+          if (value !== localStorage.getItem(key)) { _udApply(key, value); changed = true; }
+          res = await _udPut(key, value, res.d.ts);
+        }
+      } catch { res = null; }
+      if (res && res.status === 200 && res.d.ts && !res.d.conflict) {
+        const m2 = _udMeta(); m2.ts[key] = res.d.ts; delete m2.dirty[key]; _udMetaSave(m2);
+        _ud.off = false;
+      } else {
+        _ud.pending.add(key); _ud.off = true;              // 바뀜 표시(dirty)는 남김 → 다음 기회(다시 볼 때)에
+        break;
+      }
+    }
+  } finally { _ud.busy = false; }
+  if (changed) _udRefreshViews();
+}
+// 저장소들이 들고 있던 값을 버리고 지금 탭을 다시 그림
+function _udRefreshViews() {
+  try { WL._tickers = null; } catch {}
+  try { PT._data = null; } catch {}
+  try { NB._map = null; } catch {}
+  for (const f of [() => WLN, () => PTN, () => WLG, () => PTG]) {
+    try { const o = f(); o._map = null; if ('_names' in o) o._names = null; } catch {}
+  }
+  // 내 데이터를 보여 주는 탭만 다시 그림 (차트 그리기·알림·프리셋은 다음에 열 때 새 값)
+  try {
+    if (_currentView === 'watchlist') initWatchlist();
+    else if (_currentView === 'portfolio') initPortfolio();
+  } catch {}
+}
+async function _udSync(first) {
+  let srv;
+  try {
+    const r = await fetch('/api/user-data', { cache: 'no-store' });
+    if (!r.ok) throw new Error(r.status);
+    srv = (await r.json()).keys || {};
+  } catch {
+    _ud.off = true;
+    if (first) { _ud.ready = true; }
+    return;
+  }
+  _ud.off = false;
+  const m = _udMeta();
+  let changed = false;
+  for (const key of _UD_KEYS) {
+    const s = srv[key], local = localStorage.getItem(key), seen = m.ts[key], dirty = m.dirty[key];
+    if (!s) { if (local != null) _ud.pending.add(key); continue; }
+    if (local === s.value) { m.ts[key] = s.ts; delete m.dirty[key]; continue; }
+    if (local == null) { _udApply(key, s.value); m.ts[key] = s.ts; changed = true; continue; }
+    if (seen === undefined) {                                // 이 기기에서 처음 맞춤 → 서버 값에 이 기기 값을 더해 올림
+      const merged = _udMerge(key, s.value, local);
+      _udApply(key, merged); m.ts[key] = s.ts; changed = true;
+      if (merged !== s.value) _ud.pending.add(key);
+      continue;
+    }
+    if (s.ts > seen) {                                       // 다른 기기가 바꿈
+      if (dirty) { _udApply(key, _udMerge(key, local, s.value)); _ud.pending.add(key); }
+      else _udApply(key, s.value);
+      m.ts[key] = s.ts; changed = true;
+    } else if (dirty) _ud.pending.add(key);                  // 이 기기에서 바꾼 게 아직 안 올라감
+  }
+  _udMetaSave(m);
+  _ud.ready = true;
+  if (changed && !first) _udRefreshViews();
+  if (changed && first) setTimeout(_udRefreshViews, 0);
+  if (_ud.pending.size) _udFlush();
+}
+_udSync(true);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && _ud.ready && !_ud.busy) { _udSync(false); }
+});
+
 // ── localStorage 저장소 팩토리 (Watchlist / Portfolio 공용) ─────────────────────
 // 메모/목표가 저장소: 티커 -> {memo, target}. WLN(watchlist.js) / PTN(portfolio.js)이 이걸로 생성됨.
 function makeNotesStore(key) {

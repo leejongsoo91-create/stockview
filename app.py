@@ -2489,6 +2489,92 @@ def _on_paper_watch(data):
         _pp_focus.update(code=code, name=str(d.get("name") or "")[:40], session=d.get("session") or None, at=time.time())
 
 
+# ── 내 데이터 서버 저장 (11-29, 🌐 어디서든 쓰고 개발하기 2단계) ─────────────────
+# 관심종목·포트폴리오·북마크·알림·그리기·프리셋을 집 서버 data/user.sqlite에 — 어느 기기·주소에서 열어도 같게.
+# 화면은 지금처럼 localStorage를 읽고 쓰고, main.js가 아래 키만 서버와 맞춘다(키·형식 그대로). 화면 설정(탭·접힘·테마)은 기기별.
+# 작업 PC 5001(사용자 메인)은 집 서버로 그대로 넘긴다. 시험 서버(5002~)는 자기 파일(STOCKVIEW_USER_DB)이라 실제 데이터를 안 건드린다.
+USER_DB = os.environ.get("STOCKVIEW_USER_DB") or os.path.join(os.path.dirname(__file__), "data", "user.sqlite")
+USER_KEYS = {
+    "stockview_watchlist", "stockview_watchlist_groups", "stockview_watchlist_group_names", "stockview_watchlist_notes",
+    "stockview_portfolio", "stockview_portfolio_groups", "stockview_portfolio_group_names", "stockview_portfolio_notes",
+    "pt_history", "stockview_news_bookmarks", "stockview_price_alerts", "stockview_chart_drawings", "sc_presets",
+}
+_USER_MAX = 4_000_000          # 키 하나 최대 글자 수 (차트 그리기가 가장 큼)
+_USER_HIST_KEEP = 30           # 키마다 이전 값 30개 보관 — 실수로 지웠을 때 되살리기용
+_user_lock = threading.Lock()
+
+
+def _user_remote() -> str | None:
+    """이 서버가 내 데이터를 집 서버로 넘기는지. 집 서버 자신(주소 파일 없음)·시험 서버(5002~)는 None."""
+    if os.environ.get("STOCKVIEW_USER_DB"):
+        return None
+    if os.environ.get("PORT", "5001") != "5001" and os.environ.get("STOCKVIEW_USER_HOME") != "1":
+        return None
+    return _home_base()
+
+
+def _user_con():
+    con = sqlite3.connect(USER_DB, timeout=10)
+    con.execute("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, ts INTEGER NOT NULL, dev TEXT)")
+    con.execute("CREATE TABLE IF NOT EXISTS hist (key TEXT, value TEXT, ts INTEGER, dev TEXT)")
+    return con
+
+
+@app.route("/api/user-data")
+def user_data_get():
+    """저장된 내 데이터 전부 {key: {value, ts}} — ts는 서버가 마지막으로 받은 시각(ms)."""
+    base = _user_remote()
+    if base:
+        try:
+            r = requests.get(f"{base}/api/user-data", timeout=8)
+            return (r.content, r.status_code, {"Content-Type": "application/json"})
+        except Exception as e:
+            return jsonify({"error": f"집 서버 연결 실패: {e}"[:200]}), 503
+    with _user_lock, closing(_user_con()) as con:
+        rows = con.execute("SELECT key, value, ts FROM kv").fetchall()
+    return jsonify({"keys": {k: {"value": v, "ts": t} for k, v, t in rows if k in USER_KEYS}, "now": int(time.time() * 1000)})
+
+
+@app.route("/api/user-data/<key>", methods=["PUT"])
+def user_data_put(key: str):
+    """한 키 저장. body {value: 문자열(JSON), base: 이 기기가 마지막으로 본 ts}.
+    base보다 서버 값이 새로우면(다른 기기가 먼저 바꿈) {conflict, value, ts} → 브라우저가 합쳐서 다시 보낸다."""
+    if key not in USER_KEYS:
+        return jsonify({"error": "저장하지 않는 키"}), 400
+    base = _user_remote()
+    if base:
+        try:
+            r = requests.put(f"{base}/api/user-data/{key}", json=request.get_json(silent=True),
+                             headers={"X-SV-Device": request.headers.get("X-SV-Device", "")}, timeout=8)
+            return (r.content, r.status_code, {"Content-Type": "application/json"})
+        except Exception as e:
+            return jsonify({"error": f"집 서버 연결 실패: {e}"[:200]}), 503
+    body = request.get_json(silent=True) or {}
+    value, seen = body.get("value"), int(body.get("base") or 0)
+    if not isinstance(value, str) or len(value) > _USER_MAX:
+        return jsonify({"error": "값이 문자열이 아니거나 너무 큼"}), 400
+    try:
+        json.loads(value)
+    except ValueError:
+        return jsonify({"error": "JSON 아님"}), 400
+    dev = (request.headers.get("X-SV-Device") or "")[:40]
+    with _user_lock, closing(_user_con()) as con, con:
+        cur = con.execute("SELECT value, ts FROM kv WHERE key=?", (key,)).fetchone()
+        if cur and cur[1] > seen:
+            if cur[0] == value:
+                return jsonify({"ts": cur[1], "same": True})
+            return jsonify({"conflict": True, "value": cur[0], "ts": cur[1]})   # 200으로 — 409면 브라우저 콘솔에 오류로 찍힘
+        if cur and cur[0] == value:
+            return jsonify({"ts": cur[1], "same": True})
+        ts = max(int(time.time() * 1000), (cur[1] + 1) if cur else 0)
+        if cur:
+            con.execute("INSERT INTO hist VALUES (?,?,?,?)", (key, cur[0], cur[1], dev))
+            con.execute("DELETE FROM hist WHERE key=? AND rowid NOT IN (SELECT rowid FROM hist WHERE key=? ORDER BY ts DESC LIMIT ?)",
+                        (key, key, _USER_HIST_KEEP))
+        con.execute("INSERT OR REPLACE INTO kv VALUES (?,?,?,?)", (key, value, ts, dev))
+    return jsonify({"ts": ts})
+
+
 @app.route("/api/paper/state")
 def paper_state_api():
     st = PAPER.state()
@@ -3315,15 +3401,21 @@ def fear_greed_api():
     return jsonify(data or {})
 
 
-def _home_json(path: str, params: dict, key: str, need: str, ttl: int = 300, timeout: int = 6) -> dict | None:
-    """api/home-server-url.txt(집 서버 주소, git 제외)가 있는 서버만: 집 서버 API 결과를 받아온다(5분 캐시).
-    미국 기록은 24시간 켜진 집 서버에만 제대로 쌓인다. 집 서버 자신에는 이 파일이 없어 None → 자기 기록으로."""
+def _home_base() -> str | None:
+    """집 서버 주소 (git 제외 api/home-server-url.txt 첫 줄). 집 서버 자신에는 이 파일이 없다."""
     try:
         with open(os.path.join(os.path.dirname(__file__), "api", "home-server-url.txt"), encoding="utf-8") as f:
             base = f.readline().strip().rstrip("/")
     except OSError:
         return None
-    if not base.startswith("http"):
+    return base if base.startswith("http") else None
+
+
+def _home_json(path: str, params: dict, key: str, need: str, ttl: int = 300, timeout: int = 6) -> dict | None:
+    """api/home-server-url.txt(집 서버 주소, git 제외)가 있는 서버만: 집 서버 API 결과를 받아온다(5분 캐시).
+    미국 기록은 24시간 켜진 집 서버에만 제대로 쌓인다. 집 서버 자신에는 이 파일이 없어 None → 자기 기록으로."""
+    base = _home_base()
+    if not base:
         return None
     hit = cache.get_fresh(key)
     if hit is not None:
