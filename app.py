@@ -1750,9 +1750,31 @@ if VOICE_BRIEFING_ENABLED:
 
 
 # ── Flask 라우트 ─────────────────────────────────────────────────────────────
+def _asset_version() -> str:
+    """정적 파일(js·css) 중 가장 늦게 바뀐 시각 — index.html이 `?v=`로 붙여, 반영하면 주소가 바뀌어 예전 파일이 안 쓰이게 (11-30).
+    no-cache인데도 반영 뒤 예전 main.js가 계속 쓰였다(브라우저·Cloudflare 중간 저장소). 서버 재시작 없이 파일만 바뀌어도 매번 다시 계산."""
+    base = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+    latest = 0.0
+    for sub, ext in (("js", ".js"), ("css", ".css")):
+        try:
+            for e in os.scandir(os.path.join(base, sub)):
+                if e.name.endswith(ext):
+                    latest = max(latest, e.stat().st_mtime)
+        except OSError:
+            pass
+    return str(int(latest))
+
+
+@app.context_processor
+def _inject_asset_version():
+    return {"asset_v": _asset_version()}
+
+
 @app.route("/")
 def index():
-    return render_template("index.html")
+    resp = app.make_response(render_template("index.html"))
+    resp.headers["Cache-Control"] = "no-cache"       # 화면 틀은 매번 확인 — 그래야 새 ?v= 주소를 받는다
+    return resp
 
 
 def _get_merged_us_stocks() -> list:

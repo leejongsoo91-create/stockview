@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>StockView — 주식 분석</title>
-  <link rel="stylesheet" href="/static/css/style.css">
+  <link rel="stylesheet" href="/static/css/style.css?v={{ asset_v }}">
   <script src="https://d3js.org/d3.v7.min.js"></script>
   <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
@@ -1266,9 +1266,9 @@
   </main>
 
   <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
-  <script src="/static/js/brief.js"></script>
-  <script src="/static/js/main.js"></script>
-  <script src="/static/js/heatmap.js"></script>
+  <script src="/static/js/brief.js?v={{ asset_v }}"></script>
+  <script src="/static/js/main.js?v={{ asset_v }}"></script>
+  <script src="/static/js/heatmap.js?v={{ asset_v }}"></script>
   <!-- 종목 상세 모달 -->
   <div id="stock-modal" class="stock-modal-overlay" style="display:none" onclick="closeStockModal(event)">
     <div class="stock-modal-box" onclick="event.stopPropagation()">
@@ -1296,12 +1296,12 @@
     </div>
   </div>
 
-  <script src="/static/js/screener.js"></script>
-  <script src="/static/js/chart.js"></script>
-  <script src="/static/js/watchlist.js"></script>
-  <script src="/static/js/portfolio.js"></script>
-  <script src="/static/js/earnings.js"></script>
-  <script src="/static/js/paper.js"></script>
-  <script src="/static/js/condsearch.js"></script>
+  <script src="/static/js/screener.js?v={{ asset_v }}"></script>
+  <script src="/static/js/chart.js?v={{ asset_v }}"></script>
+  <script src="/static/js/watchlist.js?v={{ asset_v }}"></script>
+  <script src="/static/js/portfolio.js?v={{ asset_v }}"></script>
+  <script src="/static/js/earnings.js?v={{ asset_v }}"></script>
+  <script src="/static/js/paper.js?v={{ asset_v }}"></script>
+  <script src="/static/js/condsearch.js?v={{ asset_v }}"></script>
 </body>
 </html>
