@@ -1,0 +1,217 @@
+"""집 서버 데이터 매일 백업 (11-29) — 모든 작업 데이터를 집 서버에 모으기 전에 안전장치부터.
+
+  make     집 서버(root, 매일 05:20 타이머): data/ 파일을 한 묶음(tar.gz)으로. sqlite는 쓰는 중에도 안전하게 복사(백업 API).
+           /var/backups/stockview/에 최근 3개만 둔다. 묶음 안 MANIFEST.json에 만든 시각·파일·크기.
+  send     집 서버: 가장 최근 묶음을 표준 출력으로 — 감시 CT 전용 SSH 키의 강제 명령(이 명령밖에 못 씀).
+  pull     감시 CT(root, 매일 05:40 타이머): SSH로 받아 → 검사(verify) → /var/lib/sv-backup/에 날짜 이름으로, 14일 지난 것 삭제.
+           --telegram이면 실패할 때 텔레그램(/etc/sv-check/env의 봇 — 자동 점검과 같은 봇).
+  verify   묶음 하나를 임시 폴더에 풀어 sqlite 무결성(integrity_check)·표별 줄 수, json 읽기, MANIFEST 시각 확인 = 되살리기 시험.
+
+API 키(api/)는 넣지 않는다 — 작업 PC에 원본이 있고, 키를 여러 곳에 흩어 두지 않기 위해.
+외부 패키지 없이 python3 표준 라이브러리만 (감시 CT에는 .venv가 없음).
+
+사용:
+  sudo python3 scripts/backup_home.py make                       # 집 서버
+  python3 scripts/backup_home.py verify /var/lib/sv-backup/stockview-20261129.tar.gz
+  python3 /opt/sv-backup/backup_home.py pull --telegram         # 감시 CT 타이머
+환경 변수 (감시 CT: /etc/sv-backup/env, 권한 600 — 주소를 저장소에 쓰지 않는다):
+  SV_BACKUP_SSH   집 서버 백업 계정 (예: svbackup@<집 서버 IP>)     SV_BACKUP_KEY  SSH 키 (기본 /etc/sv-backup/id_ed25519)
+  SV_BACKUP_DIR   받은 묶음 위치 (기본 /var/lib/sv-backup)          SV_BACKUP_KEEP 보관 일수 (기본 14)
+"""
+import io
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+KST = ZoneInfo("Asia/Seoul")
+DATA = Path(os.environ.get("SV_DATA") or "/home/stockview/stockview/data")
+OUT = Path(os.environ.get("SV_BACKUP_OUT") or "/var/backups/stockview")
+LOCAL_KEEP = 3
+MAX_AGE_H = 26          # 받은 묶음이 이보다 오래 전에 만들어졌으면 집 서버 make가 멈춘 것
+
+
+def _sqlite_copy(src: Path, dst: Path):
+    s = sqlite3.connect(f"file:{src}?mode=ro", uri=True, timeout=30)
+    d = sqlite3.connect(dst)
+    with d:
+        s.backup(d)
+    s.close()
+    d.close()
+
+
+def make() -> int:
+    OUT.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(KST)
+    name = f"stockview-{now:%Y%m%d-%H%M}.tar.gz"
+    files = []
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = Path(tmp) / "data"
+        stage.mkdir()
+        for p in sorted(DATA.iterdir()):
+            if not p.is_file() or p.name.endswith(("-journal", "-wal", "-shm", ".lock", ".tmp")):
+                continue
+            q = stage / p.name
+            if p.suffix == ".sqlite":
+                _sqlite_copy(p, q)
+            else:
+                shutil.copy2(p, q)
+            files.append({"name": p.name, "size": q.stat().st_size})
+        man = {"made": now.isoformat(timespec="seconds"), "ts": int(time.time()), "src": str(DATA), "files": files}
+        (stage / "MANIFEST.json").write_text(json.dumps(man, ensure_ascii=False, indent=1), encoding="utf-8")
+        part = OUT / (name + ".part")
+        with tarfile.open(part, "w:gz") as tar:
+            tar.add(stage, arcname="data")
+        part.rename(OUT / name)
+    os.chmod(OUT / name, 0o640)
+    try:                                   # send(감시 CT 전용 계정)가 읽을 수 있게
+        shutil.chown(OUT / name, group="svbackup")
+    except (LookupError, PermissionError):
+        pass
+    old = sorted(OUT.glob("stockview-*.tar.gz"))[:-LOCAL_KEEP]
+    for p in old:
+        p.unlink()
+    total = sum(f["size"] for f in files)
+    print(f"{name}: 파일 {len(files)}개 {total / 1e6:.1f}MB → 묶음 {(OUT / name).stat().st_size / 1e6:.1f}MB")
+    return 0
+
+
+def send() -> int:
+    arc = sorted(OUT.glob("stockview-*.tar.gz"))
+    if not arc:
+        print("묶음 없음", file=sys.stderr)
+        return 1
+    with open(arc[-1], "rb") as f:
+        shutil.copyfileobj(f, sys.stdout.buffer)
+    return 0
+
+
+def verify(path: str, max_age_h: float | None = None) -> tuple[bool, str]:
+    """묶음을 풀어 되살릴 수 있는지 본다. (ok, 설명)"""
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            with tarfile.open(path, "r:gz") as tar:
+                tar.extractall(tmp, filter="data")
+        except Exception as e:
+            return False, f"풀기 실패: {e}"
+        d = Path(tmp) / "data"
+        try:
+            man = json.loads((d / "MANIFEST.json").read_text(encoding="utf-8"))
+        except Exception as e:
+            return False, f"MANIFEST 없음: {e}"
+        bad, notes = [], []
+        for f in man.get("files", []):
+            p = d / f["name"]
+            if not p.is_file():
+                bad.append(f"{f['name']} 없음")
+                continue
+            if p.suffix == ".sqlite":
+                try:
+                    con = sqlite3.connect(p)
+                    ok = con.execute("PRAGMA integrity_check").fetchone()[0]
+                    tabs = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+                    rows = sum(con.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0] for t in tabs)
+                    con.close()
+                    if ok != "ok":
+                        bad.append(f"{f['name']} 무결성 {ok}")
+                    notes.append(f"{f['name']} 표 {len(tabs)}·{rows:,}줄")
+                except Exception as e:
+                    bad.append(f"{f['name']} 열기 실패 {e}")
+            elif p.suffix == ".json" or p.name.endswith(".json.gz"):
+                try:
+                    raw = p.read_bytes()
+                    if p.name.endswith(".gz"):
+                        import gzip
+                        raw = gzip.decompress(raw)
+                    json.loads(raw)
+                except Exception as e:
+                    bad.append(f"{f['name']} json 읽기 실패 {e}")
+        age_h = (time.time() - man.get("ts", 0)) / 3600
+        if max_age_h is not None and age_h > max_age_h:
+            bad.append(f"묶음이 {age_h:.0f}시간 전 것 — 집 서버 make가 멈췄을 수 있음")
+        head = f"{man.get('made')} 파일 {len(man.get('files', []))}개"
+        return (not bad), head + (" ❌ " + " / ".join(bad) if bad else "") + " | " + ", ".join(notes)
+
+
+def telegram(text: str):
+    env = {}
+    try:
+        for line in Path("/etc/sv-check/env").read_text().splitlines():
+            if "=" in line and not line.startswith("#"):
+                k, v = line.split("=", 1)
+                env[k.strip()] = v.strip().strip('"')
+    except OSError:
+        pass
+    tok, chat = env.get("TELEGRAM_BOT_TOKEN"), env.get("TELEGRAM_CHAT_ID")
+    if not tok or not chat:
+        return
+    data = urllib.parse.urlencode({"chat_id": chat, "text": text}).encode()
+    try:
+        urllib.request.urlopen(f"https://api.telegram.org/bot{tok}/sendMessage", data, timeout=15).read()
+    except Exception as e:
+        print(f"텔레그램 실패: {e}", file=sys.stderr)
+
+
+def pull(tg: bool) -> int:
+    dest = Path(os.environ.get("SV_BACKUP_DIR") or "/var/lib/sv-backup")
+    keep = int(os.environ.get("SV_BACKUP_KEEP") or 14)
+    target = os.environ.get("SV_BACKUP_SSH")
+    key = os.environ.get("SV_BACKUP_KEY") or "/etc/sv-backup/id_ed25519"
+    dest.mkdir(parents=True, exist_ok=True)
+    name = f"stockview-{datetime.now(KST):%Y%m%d}.tar.gz"
+    part = dest / (name + ".part")
+    msg, ok = "", False
+    try:
+        if not target:
+            raise RuntimeError("SV_BACKUP_SSH 없음 (/etc/sv-backup/env)")
+        with open(part, "wb") as f:
+            r = subprocess.run(["ssh", "-i", key, "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", target],
+                               stdout=f, stderr=subprocess.PIPE, timeout=600)
+        if r.returncode != 0:
+            raise RuntimeError(f"ssh 실패({r.returncode}): {r.stderr.decode(errors='replace')[:200]}")
+        ok, msg = verify(str(part), MAX_AGE_H)
+        if ok:
+            part.rename(dest / name)
+    except Exception as e:
+        msg = f"{type(e).__name__}: {e}"
+    finally:
+        if part.exists():
+            part.unlink()
+    cut = time.time() - keep * 86400
+    for p in dest.glob("stockview-*.tar.gz"):
+        if p.stat().st_mtime < cut:
+            p.unlink()
+    n = len(list(dest.glob("stockview-*.tar.gz")))
+    line = f"{'✅' if ok else '❌'} [StockView 백업] {datetime.now(KST):%m-%d %H:%M} {msg} (보관 {n}개)"
+    print(line)
+    with open(dest / "pull.log", "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+    if tg and not ok:
+        telegram(line)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "make":
+        sys.exit(make())
+    if cmd == "send":
+        sys.exit(send())
+    if cmd == "pull":
+        sys.exit(pull("--telegram" in sys.argv))
+    if cmd == "verify" and len(sys.argv) > 2:
+        good, text = verify(sys.argv[2])
+        print(("✅ " if good else "❌ ") + text)
+        sys.exit(0 if good else 1)
+    print(__doc__)
+    sys.exit(2)

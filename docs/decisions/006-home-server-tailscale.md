@@ -42,6 +42,13 @@
 - 백업은 본체 연결 없이 Proxmox 웹 화면의 **예약 백업**(Datacenter → Backup, 매일·Snapshot 모드·보관 7개 정도)으로 한다. 같은 디스크(`local`)에 저장하면 실수·잘못된 업데이트는 되돌릴 수 있지만 디스크 고장은 대비 못 함 → 외장 디스크·NAS가 생기면 옮긴다
 - 되돌리기 어려운 작업(서비스 중지, 데이터 삭제, OS 업그레이드)은 CT 안이라도 먼저 사용자에게 묻는다
 
+## 데이터 백업 (11-29)
+- 집 서버 `sv-backup-make.timer` 매일 05:20 → `/usr/local/sbin/sv-backup.py make`(저장소 `scripts/backup_home.py` 복사본 — 고치면 다시 복사) → `/var/backups/stockview/`(최근 3개, root:svbackup 640)
+- 감시 CT `sv-backup-pull.timer` 매일 05:40 → `/opt/sv-backup/backup_home.py pull --telegram` → `/var/lib/sv-backup/stockview-YYYYMMDD.tar.gz`(14일), 기록 `pull.log`. 설정 `/etc/sv-backup/env`(권한 600, 집 서버 주소)
+- 감시 CT 키(`/etc/sv-backup/id_ed25519`)는 집 서버 `svbackup` 계정에 `restrict,command="… send"`로만 등록 — 최신 묶음을 보내는 것 말고는 아무것도 못 한다
+- 되살리기: 감시 CT에서 `python3 /opt/sv-backup/backup_home.py verify <묶음>`으로 확인 → 묶음을 풀어 `data/`의 해당 파일을 서비스 멈춘 뒤 덮어쓴다(사용자 확인 후)
+- Proxmox 예약 백업(CT 통째)은 별도 — 같은 디스크라 디스크 고장 대비는 감시 CT 사본도 같은 본체라는 한계가 있음(외장 디스크·NAS 생기면 옮김)
+
 ## 서버 감시 CT `monitor` (11-19 설치)
 - 작업 PC가 꺼져 있어도 감시하도록 **별도 CT `monitor`**(Ubuntu 24.04, 1 CPU·1 GB·8 GB, `/dev/net/tun`, 부팅 시 시작, KST)에 **Uptime Kuma 2.5.12**(무료, 직접 설치 — Node.js 22, `/opt/uptime-kuma`, 사용자 `kuma`, 데이터 `/var/lib/kuma/data/` SQLite, systemd `uptime-kuma.service`, 127.0.0.1:3001). 같은 CT에 두지 않은 이유: StockView CT가 멈추면 감시도 같이 멈추기 때문
 - 접속은 StockView와 같은 방식: `tailscale serve`로 `https://monitor.<tailnet>.ts.net` (tailnet 전용, 인터넷 비공개). 관리자 계정은 사용자만 앎
