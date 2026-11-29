@@ -41,6 +41,7 @@
 - 정책: `owner-only`(관리자 — `dev.`·`term.`), `family`(관리자+손님 그룹 — 앱). 손님 로그인은 이메일 코드(네이버 등 아무 메일) 또는 Google(손님 Gmail을 Google 테스트 사용자에 추가)
 - 앱은 Cloudflare 로그인 증명(JWT)을 **서명 검증**해 누구인지 안다(헤더만 믿지 않음). Cloudflare를 거친 요청에 증명이 없거나 틀리면 403 — 로그인 문 없는 주소를 터널에 붙여도 열리지 않게. 설정 `api/access-config.json`(team·로그인 문 aud·관리자 이메일, cf_setup.py가 만듦 — 집 서버·개발 CT api/에 복사)
 - 손님: 보기 전부, 관심종목·포트폴리오·북마크·알림·그리기·프리셋은 각자(처음엔 빈 칸), 모의투자 없음(12-03 뒤 사람별 계좌). 관리자 전용 경로는 `app._OWNER_ONLY` — **새로 쓰기·돈 드는 기능을 만들면 손님 허용 여부를 정해 여기에 넣는다**
+- 손님 코드 메일이 안 올 때(11-29 네이버): 로그인 화면이 'Enter your code'면 Cloudflare는 보낸 것 → 네이버 스팸메일함·전체메일, 보낸 사람 `noreply@notify.cloudflare.com`(영어), 1~3분 뒤 Resend, 허용 주소에 추가. 'does not have access'면 명단과 주소가 다름. 그래도 안 되면 Gmail·다음 주소로
 - 한도: Access 무료 50명, Google 테스트 사용자 100명. 시세·뉴스는 관리자 키를 함께 씀(대부분 서버 캐시) — 손님이 늘어 Finnhub 분당 60회에 닿으면 캐시를 늘린다
 
 ## 바꿀 조건
