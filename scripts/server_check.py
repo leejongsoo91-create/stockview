@@ -10,7 +10,7 @@
   us-pre    평일 04:40 뉴욕  미국 프리 — 프리 표시, 등락 = 전일 종가 대비
   us-after  평일 16:40 뉴욕  미국 장 마감 — 애프터 표시, 등락 = 전일 종가 대비, 오늘 시장 거래 저장, 하락 종목 존재
 휴장일(그날 체결이 없으면)은 ❌ 대신 "휴장"으로 기록한다.
-모든 점검에 공통: 뉴스·리포트·종목 뉴스 중 영어 제목인데 한글 번역이 없는 것 0건 (11-28, 휴장일에도 확인).
+모든 점검에 공통: 뉴스·리포트·종목 뉴스 중 영어 제목인데 한글 번역이 없는 것 0건 (11-28, 휴장일에도 확인), 로그인 페이지 살아 있음(11-29, SV_LOGIN_URL).
 
 사용:
   python3 scripts/server_check.py kr-close                 # 결과 출력 + 기록 (작업 PC에서 시험할 때)
@@ -269,6 +269,20 @@ def check_news_tr(base: str, ch: Check):
     ch.add("뉴스 번역 빠짐 0건", m["total"] == 0, parts + (f" — 예: {ex}"[:300] if ex else ""))
 
 
+# ── 공통: 로그인 페이지 ─────────────────────────────────────────────────────────
+def check_login(ch: Check):
+    """11-29: StockView 로그인 페이지(Authelia, 결정 011)가 살아 있는지 — 꺼지면 바깥 주소로 아무도 못 들어옴.
+    주소는 /etc/sv-check/env의 SV_LOGIN_URL(공개 저장소라 도메인을 코드에 안 씀). 없으면 건너뜀."""
+    url = os.environ.get("SV_LOGIN_URL")
+    if not url:
+        return
+    try:
+        st = get_json(url.rstrip("/") + "/api/health", timeout=15).get("status")
+    except Exception as e:
+        st = f"{type(e).__name__}"
+    ch.add("로그인 페이지", st == "OK", f"상태 {st}")
+
+
 # ── 기록·알림·보고 ─────────────────────────────────────────────────────────────
 def log_path() -> Path:
     p = Path(os.environ.get("SV_CHECK_LOG") or "/var/lib/sv-check/results.jsonl")
@@ -301,6 +315,7 @@ def run(mode: str, send: bool) -> int:
     now = datetime.now(KST)
     try:
         status, ch = (check_kr if mode.startswith("kr") else check_us)(mode, base_url())
+        check_login(ch)
         try:
             check_news_tr(base_url(), ch)
         except Exception as e:

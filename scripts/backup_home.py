@@ -8,6 +8,7 @@
   verify   묶음 하나를 임시 폴더에 풀어 sqlite 무결성(integrity_check)·표별 줄 수, json 읽기, MANIFEST 시각 확인 = 되살리기 시험.
 
 API 키(api/)는 넣지 않는다 — 작업 PC에 원본이 있고, 키를 여러 곳에 흩어 두지 않기 위해.
+로그인 페이지(Authelia) /etc/authelia·/var/lib/authelia는 넣는다(11-29) — 비밀값이 들어 있어 묶음은 640·감시 CT 폴더는 700.
 외부 패키지 없이 python3 표준 라이브러리만 (감시 CT에는 .venv가 없음).
 
 사용:
@@ -37,6 +38,8 @@ from zoneinfo import ZoneInfo
 KST = ZoneInfo("Asia/Seoul")
 DATA = Path(os.environ.get("SV_DATA") or "/home/stockview/stockview/data")
 OUT = Path(os.environ.get("SV_BACKUP_OUT") or "/var/backups/stockview")
+# data/ 말고도 함께 묶을 폴더 — 로그인 페이지(Authelia) 설정·아이디·로그인 기록 (11-29, 결정 011). 없으면 건너뜀
+EXTRA = [Path(x) for x in (os.environ.get("SV_BACKUP_EXTRA") or "/etc/authelia:/var/lib/authelia").split(":") if x]
 LOCAL_KEEP = 3
 MAX_AGE_H = 26          # 받은 묶음이 이보다 오래 전에 만들어졌으면 집 서버 make가 멈춘 것
 
@@ -58,15 +61,20 @@ def make() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp) / "data"
         stage.mkdir()
-        for p in sorted(DATA.iterdir()):
+        srcs = [(p, p.name) for p in sorted(DATA.iterdir())]
+        for ex in EXTRA:
+            if ex.is_dir():
+                srcs += [(p, "extra" + str(p)) for p in sorted(ex.rglob("*"))]
+        for p, rel in srcs:
             if not p.is_file() or p.name.endswith(("-journal", "-wal", "-shm", ".lock", ".tmp")):
                 continue
-            q = stage / p.name
-            if p.suffix == ".sqlite":
+            q = stage / rel
+            q.parent.mkdir(parents=True, exist_ok=True)
+            if p.suffix in (".sqlite", ".sqlite3"):
                 _sqlite_copy(p, q)
             else:
                 shutil.copy2(p, q)
-            files.append({"name": p.name, "size": q.stat().st_size})
+            files.append({"name": rel, "size": q.stat().st_size})
         man = {"made": now.isoformat(timespec="seconds"), "ts": int(time.time()), "src": str(DATA), "files": files}
         (stage / "MANIFEST.json").write_text(json.dumps(man, ensure_ascii=False, indent=1), encoding="utf-8")
         part = OUT / (name + ".part")
@@ -115,7 +123,7 @@ def verify(path: str, max_age_h: float | None = None) -> tuple[bool, str]:
             if not p.is_file():
                 bad.append(f"{f['name']} 없음")
                 continue
-            if p.suffix == ".sqlite":
+            if p.suffix in (".sqlite", ".sqlite3"):
                 try:
                     con = sqlite3.connect(p)
                     ok = con.execute("PRAGMA integrity_check").fetchone()[0]

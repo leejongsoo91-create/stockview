@@ -45,6 +45,7 @@
 | `static/js/condsearch.js` | KR | 🎯 조건검색 탭 — 프리셋 칩·거르기 단계 수·결과 표(누르면 차트)·조건식·📒 잡힌 기록(당일·1·3·5일 수익, 승률). 탭에 있을 때 30초마다 새로 받음 |
 | `static/css/style.css` | 공통 | 다크/라이트 테마 전체 (섹션 순서 규칙은 `.claude/rules/css.md`) |
 | `scripts/*.py` | — | 수동 실행 도구 (수집·백테스트). **app.py에서 import 금지** |
+| `scripts/auth_setup.py` · `scripts/cf_setup.py` | 작업 PC → 집 서버·Cloudflare | 로그인 페이지(Authelia, `login.<도메인>`) 설정·아이디 관리(`config`·`users`·`reset`) / Cloudflare 터널·로그인 문·명단·로그인 방법. 도메인·비밀값은 git 제외 `api/` (11-29, 결정 010·011) |
 | `scripts/backup_home.py` | 집 서버·감시 CT | 데이터 매일 백업 — 집 서버 05:20 `make`(data/ 전부 tar.gz, sqlite 안전 복사) → 감시 CT 05:40 `pull`(검사 통과분 14일 보관, 실패 텔레그램). 두 서버엔 복사본(`/usr/local/sbin/sv-backup.py`, `/opt/sv-backup/`)이 돌므로 고치면 다시 복사 (11-29, 결정 006) |
 | `data/kr_stocks.json` | KR | 국내주식 기본 데이터 4,318종목(주식·ETF·ETN, 11-09 생성). `scripts/fetch_kr_stocks.py`(약 2~3분, `--dry-run`은 비교만)로 재생성 — 목록·시총 네이버 `marketValue`, 업종 네이버 `industry`, PER/EPS `integration`, 52주 Yahoo. 종목코드는 영문 섞인 신규 코드(`0126Z0`) 포함 → 코드 추출은 `df.kr_code()` |
 | `data/pe_eps_cache.json` | US | PE/EPS 캐시 (서버가 24h마다 갱신, git 추적) |

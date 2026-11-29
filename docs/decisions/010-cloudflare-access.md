@@ -1,6 +1,6 @@
 # 010. 외부 접속 — Cloudflare Tunnel + Access (Tailscale 없이 어느 기기에서나)
 
-- 상태: **확정** (2026-11-29) — [006](006-home-server-tailscale.md)의 "Tailscale 사설망으로만"에 바깥 통로를 더함. Tailscale 주소는 예비 통로·서버 사이 연결로 그대로 둔다. [001](001-local-only-access.md)의 `127.0.0.1` 바인딩·공유기 포트 안 열기는 유지
+- 상태: **확정** (2026-11-29) · 같은 날 로그인 방법을 아이디·비밀번호(Authelia)로 → [011](011-authelia-login.md) (이메일 코드는 비상용) — [006](006-home-server-tailscale.md)의 "Tailscale 사설망으로만"에 바깥 통로를 더함. Tailscale 주소는 예비 통로·서버 사이 연결로 그대로 둔다. [001](001-local-only-access.md)의 `127.0.0.1` 바인딩·공유기 포트 안 열기는 유지
 - 배경: 사용자 요청 "모든 작업 데이터는 집 서버에서, 어떤 기기·어느 장소에서든 쓰고 개발까지, Tailscale 없이" (🌐 어디서든 쓰고 개발하기 3단계)
 
 ## 결정
