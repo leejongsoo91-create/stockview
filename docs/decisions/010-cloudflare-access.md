@@ -23,7 +23,7 @@
 | `<도메인>` | `stockview-home` → 집 서버 `127.0.0.1:5001` | 30일 (720h) |
 | `dev.<도메인>` | `stockview-dev` → 개발 CT `127.0.0.1:5001` (4단계에 연결) | 30일 |
 | `term.<도메인>` | `stockview-dev` → 개발 CT SSH (브라우저 터미널, 4단계) | **12시간** — 서버를 직접 다루는 가장 강한 권한 |
-- Access: 정책 `owner-only`(허용 이메일 1개) 재사용, 로그인 방법 이메일 코드만(바로 이메일 입력 화면), 쿠키 HttpOnly·SameSite=Lax, 앱 목록(App Launcher)에 안 보임
+- Access: 정책 `owner-only`(허용 이메일 1개 — 같은 주소의 첫 글자 대문자 표기도 함께: 휴대폰 자판이 대문자로 바꿔 거절된 일, 11-29) 재사용, 로그인 방법 이메일 코드만(바로 이메일 입력 화면), 쿠키 HttpOnly·SameSite=Lax, 앱 목록(App Launcher)에 안 보임
 - 집 서버: `cloudflared-stockview.service`(systemd, DynamicUser·NoNewPrivileges, `--no-autoupdate`) — 터널 열쇠는 `/etc/cloudflared/tunnel.env`(root 600, 환경 변수로 넘겨 명령줄·프로세스 목록에 안 보임)
 - 앱: 실시간 연결(Socket.IO) 허용 출처를 git 제외 `api/allowed-origins.txt` + 로컬로 제한(다른 사이트가 로그인된 브라우저로 몰래 연결 못 하게), 외부 주소로 열면 헤더에 🚪 로그아웃(`/cdn-cgi/access/logout`)
 - 파일(git 제외): `api/cloudflare.txt`(설정용 API 토큰 7일·도메인·허용 이메일·계정 ID — **평소엔 만료된 상태가 안전**, 바꿀 일 있을 때 7일짜리 새로 발급), `api/cf-tunnel-home.env`·`cf-tunnel-dev.env`(터널 열쇠, 600)
