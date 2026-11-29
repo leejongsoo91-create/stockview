@@ -377,6 +377,15 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && _ud.ready && !_ud.busy) { _udSync(false); }
 });
 
+// ── 로그아웃 버튼 (11-29) — 외부 주소(Cloudflare Access 로그인 뒤)로 열었을 때만 보임.
+// 집 안 주소(127.0.0.1·localhost·Tailscale *.ts.net)는 로그인이 없으니 숨김. 누르면 Access 로그아웃 → 로그인 화면.
+document.addEventListener('DOMContentLoaded', () => {
+  const h = location.hostname;
+  const local = h === '127.0.0.1' || h === 'localhost' || h.endsWith('.ts.net') || /^\d+\.\d+\.\d+\.\d+$/.test(h);
+  const b = document.getElementById('logout-btn');
+  if (b && !local) b.hidden = false;
+});
+
 // ── localStorage 저장소 팩토리 (Watchlist / Portfolio 공용) ─────────────────────
 // 메모/목표가 저장소: 티커 -> {memo, target}. WLN(watchlist.js) / PTN(portfolio.js)이 이걸로 생성됨.
 function makeNotesStore(key) {

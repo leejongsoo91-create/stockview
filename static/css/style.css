@@ -167,6 +167,7 @@ header {
   margin-right: 6px;
 }
 .theme-btn:hover { background: var(--bg-input); }
+a.theme-btn { text-decoration: none; }   /* 로그아웃 링크도 버튼처럼 (11-29) */
 .global-search-wrap {
   position: relative;
   margin-left: auto;

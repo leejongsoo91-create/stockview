@@ -89,7 +89,21 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 log = logging.getLogger(__name__)
 
 app      = Flask(__name__)
-socketio = SocketIO(app, cors_allowed_origins="*", async_mode="threading", logger=False, engineio_logger=False)
+def _socket_origins():
+    """실시간 연결(Socket.IO)을 받아 줄 화면 주소 (11-29). 외부 주소(Cloudflare)로 열면 다른 사이트가 내 로그인으로
+    몰래 연결하지 못하게 목록만 허용한다. 목록은 git 제외 api/allowed-origins.txt(한 줄에 하나, 예: https://내도메인) —
+    공개 저장소라 도메인을 코드에 쓰지 않는다. 파일이 없으면 예전처럼 전부 허용(작업 PC·시험 서버)."""
+    path = os.environ.get("STOCKVIEW_ORIGINS_FILE") or os.path.join(os.path.dirname(__file__), "api", "allowed-origins.txt")
+    try:
+        with open(path, encoding="utf-8") as f:
+            listed = [l.strip().rstrip("/") for l in f if l.strip().startswith("http")]
+    except OSError:
+        return "*"
+    port = os.environ.get("PORT", "5001")
+    return listed + [f"http://127.0.0.1:{port}", f"http://localhost:{port}"]
+
+
+socketio = SocketIO(app, cors_allowed_origins=_socket_origins(), async_mode="threading", logger=False, engineio_logger=False)
 cache    = Cache()
 
 # ── 응답 압축(gzip) ───────────────────────────────────────────────────────────
