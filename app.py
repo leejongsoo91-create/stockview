@@ -198,7 +198,10 @@ def current_user() -> dict:
         else:
             email = c["email"].strip().lower()
             owner = email in {o.lower() for o in (_access_cfg() or {}).get("owners", [])}
-            u = {"uid": "owner" if owner else email, "email": email, "owner": owner, "via": "cloudflare"}
+            u = {"uid": "owner" if owner else email, "email": email, "owner": owner, "via": "cloudflare",
+                 # 로그인 한 번마다 바뀌는 값(identity_nonce)의 짧은 해시 — 팀 로그인으로 조용히 다시 들어오면 그대로,
+                 # 비밀번호로 새로 로그인하면 바뀐다(11-29 실험). 🚪 로그아웃이 제대로 끝났는지 화면이 확인하는 데 쓴다.
+                 "sess": hashlib.sha256(str(c.get("identity_nonce", "")).encode()).hexdigest()[:12]}
     g.sv_user = u
     return u
 
@@ -231,7 +234,7 @@ def _on_connect(*_a):
 def me_api():
     """지금 로그인한 사람 — 화면이 이메일 표시·관리자 전용 메뉴 숨김에 쓴다."""
     u = current_user()
-    return jsonify({"email": u["email"], "owner": u["owner"], "via": u["via"]})
+    return jsonify({"email": u["email"], "owner": u["owner"], "via": u["via"], "sess": u.get("sess")})
 cache    = Cache()
 
 # ── 응답 압축(gzip) ───────────────────────────────────────────────────────────

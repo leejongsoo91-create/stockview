@@ -395,11 +395,43 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // ── 로그아웃 버튼 (11-29) — 외부 주소(Cloudflare Access 로그인 뒤)로 열었을 때만 보임.
-// 집 안 주소(127.0.0.1·localhost·Tailscale *.ts.net)는 로그인이 없으니 숨김.
-// 누르면 로그인 페이지(Authelia, login.<도메인>) 기억을 먼저 지우고 → Cloudflare 로그인도 지움 (11-29, 결정 011).
-// Cloudflare 것만 지우면 Authelia 기억(최대 7일)이 남아 다음 사람이 비밀번호 없이 들어올 수 있었다. 도메인은 코드에 안 씀 — 지금 주소에서 계산.
+// 집 안 주소(127.0.0.1·localhost·Tailscale *.ts.net)는 로그인이 없으니 숨김. 도메인은 코드에 안 씀 — 지금 주소에서 계산.
+// 지울 것 세 가지(결정 011): 로그인 페이지(Authelia) 기억 · 이 주소의 Cloudflare 로그인 · Cloudflare 팀 로그인.
+// 팀 로그인이 남으면 비밀번호 없이 조용히 다시 들어와진다(11-29 실험). 그런데 Cloudflare 로그아웃은 끝 화면("로그아웃되었습니다")이
+// 고정이라 같은 창에서 하면 거기서 멈춤 → 작은 창에서 Cloudflare 로그아웃 → 이 창은 Authelia 로그아웃 → 사이트 처음 → 아이디·비밀번호 화면.
+// 안전장치: 다시 들어왔는데 로그인 증명 값(sess)이 로그아웃 전과 같으면(=조용히 재입장) 같은 창에서 원래 방식으로 한 번 더.
+// 작은 창이 막히면 원래 방식(Authelia → Cloudflare 로그아웃 화면에서 버튼 한 번).
 // 로그아웃 때 이 브라우저의 내 데이터 사본도 지움 — 남의 PC에 관심종목·포트폴리오가 남지 않게 (서버 것은 그대로).
 // 손님(관리자 아닌 로그인)이면 모의투자 메뉴를 숨기고, 위쪽에 로그인한 이메일 표시 (11-29 가족·지인 함께 쓰기).
+const _SVLO = 'svLogoutSess';
+let _svSess = null;
+const _svWait = ms => new Promise(r => setTimeout(r, ms));
+// 로그인 상태: 객체(로그인됨) · null(로그아웃됨 — Cloudflare가 로그인으로 돌려보내거나 증명 거절) · undefined(모름 — 네트워크·520)
+async function _svMe() {
+  try {
+    const r = await fetch('/api/me', { cache: 'no-store', redirect: 'manual' });
+    if (r.type === 'opaqueredirect' || r.status === 401 || r.status === 403) return null;
+    return r.ok ? await r.json() : undefined;
+  } catch { return undefined; }
+}
+async function _svLogout(ev, b) {
+  const w = window.open(`${location.origin}/cdn-cgi/access/logout`, 'svlogout', 'popup,width=480,height=560');
+  if (!w) return;                                    // 창이 막힘 → 링크 그대로(원래 방식)
+  ev.preventDefault();
+  b.textContent = '⏳'; b.title = '로그아웃 중…'; document.body.style.cursor = 'progress';
+  const t0 = Date.now();
+  let gone = false;
+  while (Date.now() - t0 < 25000) {                  // 이 주소의 Cloudflare 로그인이 지워질 때까지 (보통 1~3초)
+    await _svWait(700);
+    if (await _svMe() === null) { gone = true; break; }
+  }
+  if (!gone) { try { w.close(); } catch {} location.href = b.href; return; }
+  await _svWait(2500);                               // 바로 다음 단계인 팀 로그인 지우기까지 여유
+  try { w.close(); } catch {}
+  try { sessionStorage.setItem(_SVLO, JSON.stringify({ sess: _svSess || '?', at: Date.now() })); } catch {}
+  const base = location.hostname.replace(/^(dev|term)\./, '');
+  location.href = `https://login.${base}/logout?rd=${encodeURIComponent(location.origin + '/')}`;
+}
 document.addEventListener('DOMContentLoaded', () => {
   const h = location.hostname;
   const local = h === '127.0.0.1' || h === 'localhost' || h.endsWith('.ts.net') || /^\d+\.\d+\.\d+\.\d+$/.test(h);
@@ -410,9 +442,17 @@ document.addEventListener('DOMContentLoaded', () => {
     const cfLogout = `${location.origin}/cdn-cgi/access/logout`;
     b.href = `https://login.${base}/logout?rd=${encodeURIComponent(cfLogout)}`;
   }
-  if (b) b.addEventListener('click', () => { _udClearLocal(); try { localStorage.removeItem('SVUID'); } catch {} });
+  if (b) b.addEventListener('click', ev => {
+    _udClearLocal(); try { localStorage.removeItem('SVUID'); } catch {}
+    if (!local) _svLogout(ev, b);
+  });
+  let lo = null;
+  try { lo = JSON.parse(sessionStorage.getItem(_SVLO) || 'null'); sessionStorage.removeItem(_SVLO); } catch {}
   fetch('/api/me', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(me => {
     if (!me) return;
+    _svSess = me.sess || null;
+    // 방금 로그아웃했는데 같은 로그인으로 조용히 다시 들어와졌으면 → 원래 방식으로 끝까지 로그아웃
+    if (b && !local && lo && Date.now() - lo.at < 120000 && me.email && (lo.sess === '?' || lo.sess === me.sess)) { location.replace(b.href); return; }
     if (me.email && b) b.title = `${me.email} — 로그아웃 (이 기기의 로그인을 끝냅니다)`;
     const who = document.getElementById('sv-who');
     if (who && me.email) { who.textContent = me.email.split('@')[0]; who.title = me.email + (me.owner ? ' (관리자)' : ''); who.hidden = false; }
