@@ -74,10 +74,10 @@ if [ -z "$C" ]; then   # 이름 붙은 창이 없으면 첫 창을 Claude 창으
   herdr pane rename "$C" "🤖 Claude" >/dev/null
 fi
 QAID="$(cat logs/qa_session_id 2>/dev/null)"
-Q=""; [ -n "$QAID" ] && Q="$(ensure '🔍 QA' QA right)"   # logs/qa_session_id가 있을 때만
-ensure '🔧 명령 — 개발 CT 입력' QA right >/dev/null
-S="$(ensure '🖥 개발 서버 기록' 서버 down)"
-E="$(ensure '📋 집서버 오류' 서버 down)"
+Q=""; [ -n "$QAID" ] && Q="$(ensure '🔍 QA' '🔍 QA (StockView QA)' right)"   # logs/qa_session_id가 있을 때만
+ensure '🔧 명령 — 개발 CT 입력' '🔍 QA (StockView QA)' right >/dev/null
+S="$(ensure '🖥 개발 서버 기록' '🖥 서버 기록·집서버 오류' down)"
+E="$(ensure '📋 집서버 오류' '🖥 서버 기록·집서버 오류' down)"
 
 start "$S" "journalctl -fu stockview -o short-iso --no-hostname -n 30" "🖥 서버 기록 시작"
 start "$E" "python3 scripts/home_view.py errors" "📋 집서버 오류 시작"
@@ -105,9 +105,15 @@ if pgrep -u "$(id -u)" -x claude >/dev/null; then
     RUN=0; log "켜져 있는 Claude가 있어 메인 창은 그대로 둠"
   fi
 fi
-# 메인과 QA가 같은 폴더라 --continue는 QA 대화를 이을 수 있음 → QA 대화 번호를 빼고 가장 최근 것을 --resume
+# 메인 창이 마지막으로 쓴 대화(logs/main_session_id — main_session.sh 훅이 메시지마다 적음)를 --resume.
+#   파일 시각으로 고르면 herdr가 부팅 때 되살린 예전 대화가 '가장 최근'이 됨(11-30 재부팅 시험).
+#   번호·대화 파일이 없을 때만 QA 대화를 빼고 가장 최근 것 (메인과 QA가 같은 폴더라 --continue는 안 씀)
 PROJ="$HOME/.claude/projects/$(echo "$DIR" | sed 's#[^A-Za-z0-9]#-#g')"
-MAIN="$(ls -t "$PROJ"/*.jsonl 2>/dev/null | grep -vF "${QAID:-없음}" | head -1)"; MAIN="$(basename "${MAIN:-}" .jsonl)"
+MAIN="$(cat logs/main_session_id 2>/dev/null)"
+if [ -z "$MAIN" ] || [ "$MAIN" = "$QAID" ] || [ ! -f "$PROJ/$MAIN.jsonl" ]; then
+  log "⚠️ 적어 둔 메인 대화 번호를 못 씀(${MAIN:-없음}) — 가장 최근 대화로"
+  MAIN="$(ls -t "$PROJ"/*.jsonl 2>/dev/null | grep -vF "${QAID:-없음}" | head -1)"; MAIN="$(basename "${MAIN:-}" .jsonl)"
+fi
 [ $RUN = 1 ] && start "$C" "cd $DIR && (claude ${MAIN:+--resume $MAIN} --remote-control \"$RC_NAME\" || [ \$? -gt 128 ] || claude --remote-control \"$RC_NAME\")" \
   "🤖 Claude 시작 — 직전 대화(${MAIN:-새 대화}) 이어서, Remote Control: $RC_NAME" 20
 
