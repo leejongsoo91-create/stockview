@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# [초안 — 감시 CT에 root로 설치] GitHub main의 scripts/server_check.py를 받아 /opt/sv-check/에 넣는다.
+# 개발 CT는 이 명령을 "부르기만" 한다: 인자·표준 입력을 받지 않고, 올라간(사용자가 푸시를 승인한) 코드만 들어온다.
+# 문법 검사·모양 확인을 통과해야 바꾸고, 예전 파일은 .prev로 남긴다. 설치 방법: scripts/ops/README.md
+set -euo pipefail
+REPO="${SV_REPO:-leejongsoo91-create/stockview}"
+DEST="${SV_DEST:-/opt/sv-check/server_check.py}"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+SHA="$(curl -fsS -m 20 "https://api.github.com/repos/$REPO/commits/main" | python3 -c 'import json,sys;print(json.load(sys.stdin)["sha"])' 2>/dev/null)" || { echo "❌ GitHub에서 커밋을 확인하지 못함"; exit 1; }
+[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "❌ GitHub main 커밋을 확인하지 못함"; exit 1; }
+curl -fsS -m 30 -o "$T/server_check.py" "https://raw.githubusercontent.com/$REPO/$SHA/scripts/server_check.py"
+S="$(stat -c %s "$T/server_check.py")"
+[ "$S" -gt 5000 ] && [ "$S" -lt 200000 ] || { echo "❌ 크기가 이상함 ($S바이트)"; exit 1; }
+head -c 200 "$T/server_check.py" | grep -q "StockView 집 서버 자동 점검" || { echo "❌ 점검 파일이 아님"; exit 1; }
+python3 -I -c 'import ast,sys;ast.parse(open(sys.argv[1],encoding="utf-8").read())' "$T/server_check.py" || { echo "❌ 문법 오류"; exit 1; }
+if cmp -s "$T/server_check.py" "$DEST"; then echo "✅ 이미 최신 (${SHA:0:7})"; exit 0; fi
+[ -f "$DEST" ] && cp -p "$DEST" "$DEST.prev"
+install -m 644 "$T/server_check.py" "$DEST.new" && mv "$DEST.new" "$DEST"
+echo "✅ 바꿈 (${SHA:0:7}, $S바이트) — 되돌리기: mv $DEST.prev $DEST"
