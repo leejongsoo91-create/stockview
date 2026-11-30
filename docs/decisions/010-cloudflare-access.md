@@ -53,6 +53,7 @@
   |---|---|
   | 작업 PC | herdr 원격 머신 **🛠 개발 서버**(`herdr machine add sv-dev`), 또는 `ssh sv-dev` (WSL `~/.ssh/config`, 집 안) — 대화형 SSH는 `.bashrc`가 herdr에 자동 연결(실패하면 일반 셸) |
   | 휴대폰 | Claude 앱 **Remote Control** — 개발 CT에서 `claude --remote-control "StockView 개발"` (구독 로그인, 나가는 연결만) |
+  | 작업 PC 터미널 (집 안팎) | `svdev`(WSL·PowerShell) — 집 안 주소가 열리면 바로, 아니면 `cloudflared` 클라이언트로 `term.` 통로(Tailscale 불필요, 관리자 로그인 12시간). `ssh sv-dev`·herdr 🛠 개발 서버 공용. 로그인이 없으면 프록시(`sv-dev-proxy`)는 안내만 하고 끝남 — herdr 자동 재연결 때 로그인 창이 쏟아지지 않게. 파일은 작업 PC `/usr/local/bin`·`~/.ssh/config`(저장소 밖) |
   | 남의 PC (비상용, 사용자 결정 11-30) | 브라우저 터미널 `term.<도메인>` — Access 앱 type `ssh`(브라우저 SSH) + 짧은 수명 인증서(앱 CA 공개키 → 개발 CT `/etc/ssh/ca.pub`, `TrustedUserCAKeys`, `cf_setup.py`가 `api/term-ca.pub`에도 저장). 관리자만·12시간 |
 - **개발 CT의 권한** (열쇠마다 범위를 좁힘)
   - GitHub: 저장소 배포 키 `stockview-dev-ct`(읽기·쓰기, 이 저장소만) — `~/.ssh/id_github_stockview`, origin은 `git@github.com:…`
