@@ -2386,8 +2386,8 @@ def flow_stock_api(ticker):
     return jsonify(out)
 
 
-@app.route("/api/kr-flow/<code>")
-def kr_flow_api(code):
+@app.route("/api/kr-short/<code>")
+def kr_short_api(code):
     """국내 종목 수급 (11-26, KIS) — 공매도 비율(20일 평균 대비)·신용 융자 잔고·투자자별 순매수 합계. 6시간 캐시.
     KIS 키(api/kis.txt)가 없는 서버는 집 서버 값을 받아 온다."""
     c = df.kr_code(code)
@@ -2396,7 +2396,7 @@ def kr_flow_api(code):
     if hit is not None:
         return jsonify(hit)
     if not kis.enabled():
-        home = _home_json(f"/api/kr-flow/{c}", {}, f"kr_flow_home_{c}", "code")
+        home = _home_json(f"/api/kr-short/{c}", {}, f"kr_flow_home_{c}", "code")
         return jsonify(home or {"code": c})
     sh, cr, inv = kis.short_daily(c), kis.credit_daily(c), kis.investor_daily(c)
     out = {"code": c, "at": int(time.time())}

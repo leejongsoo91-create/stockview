@@ -4126,7 +4126,7 @@ async function _loadFlowStock(ticker) {
 // 🧭 국내 수급 (11-26, 한국투자증권 KIS) — 공매도 비율(20일 평균 대비)·신용 융자 잔고(빚내서 산 주식)·투자자별 순매수 합계
 async function _loadKrFlow(ticker, sec) {
   let d = null;
-  try { d = await api(`/api/kr-flow/${encodeURIComponent(ticker)}`); } catch {}
+  try { d = await api(`/api/kr-short/${encodeURIComponent(ticker)}`); } catch {}
   if (_currentTicker && _currentTicker !== ticker) return;
   if (!d || (!d.short && !d.credit && !d.investor)) { sec.innerHTML = ''; return; }
   const md = s => (s || '').slice(5).replace('-', '/');
