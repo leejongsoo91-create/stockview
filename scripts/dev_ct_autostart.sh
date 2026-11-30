@@ -4,7 +4,7 @@
 #   ① herdr 작업 공간 "stockview"에 메인(🤖 Claude) · QA(🔍 QA · 🔧 명령) · 서버(🖥 개발 서버 기록 · 📋 집서버 오류) 탭, "홈서버" 공간이 있게 (없는 것만 만듦)
 #   ② 🖥 창: 개발 서버(stockview.service) 기록을 실시간으로
 #   ③ 🤖 창: Claude를 직전 대화를 이어서(--continue, 없으면 새로) Remote Control로 켬 → 휴대폰 Claude 앱에서 바로 붙음.
-#      (부팅 10분 뒤에 손으로 돌리면 켜져 있는 Claude는 건드리지 않음 · 🔍 QA 창은 logs/qa_session_id 대화를 이어감)
+#      (켜져 있는 Claude는 건드리지 않음 · 공간이 닫혀 창만 없어졌으면 창을 만들고 돌던 Claude에 다시 붙음 · 🔍 QA 창은 logs/qa_session_id 대화)
 #      herdr가 재부팅 전 Claude를 되살려 놓았으면(--resume) 끄고 새로 켠다 — 되살린 Claude는 이전 원격 연결을 잇다가 실패(code 4090)하고
 #      /remote-control을 보내도 준비 전이면 사라져서(11-30 재부팅 시험 3번). 부팅 직후라 대화 중인 Claude는 없다
 #   herdr는 부팅 뒤 창을 스스로 복원한다 — 복원이 끝난 뒤(창 수가 멈춘 뒤) 없는 창만 만든다(11-30 재부팅 시험에서 겹쳐 생김)
@@ -20,7 +20,7 @@ export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
 RC_NAME="StockView 개발"
 
 if ! herdr workspace list >/dev/null 2>&1; then
-  (cd "$DIR" && setsid herdr server >/dev/null 2>&1 &) && log "herdr 서버 띄움"
+  (cd "$DIR" && setsid env -u KEEP_NAME herdr server >/dev/null 2>&1 &) && log "herdr 서버 띄움"
 fi
 for _ in $(seq 1 30); do herdr workspace list >/dev/null 2>&1 && break; sleep 2; done   # 서버가 응답할 때까지
 herdr workspace list >/dev/null 2>&1 || { log "herdr 서버에 연결 못 함 — 중단"; exit 1; }
@@ -94,16 +94,24 @@ fi
 start "$(pane '📊 집서버감시' "$HW")" "python3 scripts/home_view.py status" "📊 집서버감시 시작"
 start "$(pane '📜 집서버 로그' "$HW")" "python3 scripts/home_view.py logs" "📜 집서버 로그 시작"
 
-# 켜져 있는 Claude는 부팅 직후(10분 안)에만 끈다 — 손으로 돌리면 대화 중인 Claude를 끌 수 있어서(11-30 실제로 겪음)
-RUN=1
-if pgrep -u "$(id -u)" -x claude >/dev/null; then
-  if [ -z "$CLAUDECODE" ] && awk "{exit !(\$1<600)}" /proc/uptime; then   # Claude가 직접 부른 것이면 끄지 않음(자기 자신을 끄게 됨)
-    pkill -u "$(id -u)" -x claude
-    for _ in $(seq 1 15); do pgrep -u "$(id -u)" -x claude >/dev/null || break; sleep 1; done
-    if pgrep -u "$(id -u)" -x claude >/dev/null; then RUN=0; log "⚠️ 되살아난 Claude가 안 꺼져서 건드리지 않음"; else log "🤖 herdr가 되살린 Claude를 끔 (원격 연결이 안 살아나서)"; fi
-  else
-    RUN=0; log "켜져 있는 Claude가 있어 메인 창은 그대로 둠"
-  fi
+# Claude는 keep_claude.sh(dtach)로 창과 떼어 실행한다 — 공간을 닫아도 계속 돌고, 다시 돌리면 그 화면에 붙는다 (12-01)
+on() { # $1=명령줄에 든 글자 → 그 Claude가 도는가 (붙는 화면인 dtach와 셸은 빼고)
+  local d; for d in /proc/[0-9]*; do
+    [ "$(cat "$d/comm" 2>/dev/null)" = claude ] && [ "$(basename "$(readlink "$d/exe" 2>/dev/null)")" != dtach ] &&
+      tr '\0' ' ' <"$d/cmdline" 2>/dev/null | LC_ALL=C grep -qF -- "$1" && return 0
+  done; return 1
+}
+keep() { # $1=이름 $2=창 $3=알아볼 글자 $4=명령 $5=기록
+  if bash scripts/keep_claude.sh --alive "$1"; then start "$2" "cd $DIR && bash scripts/keep_claude.sh $1 -" "$5 — 돌고 있는 Claude에 다시 붙음"
+  elif on "$3"; then log "그대로 둠(이미 켜져 있음): $5"   # dtach 없이 켜진 것
+  else start "$2" "cd $DIR && bash scripts/keep_claude.sh $1 $(printf %q "$4")" "$5" 20; fi
+}
+# herdr가 재부팅 전 Claude를 되살렸으면 끈다 — 원격 연결이 안 살아남(11-30). herdr 설정 resume_agents_on_restore=false면 할 일 없음.
+#   부팅 10분 안 · Claude가 부른 것이 아닐 때 · dtach로 돌고 있는 것이 없을 때만 (켜져 있는 대화를 끄지 않게)
+if [ -z "$CLAUDECODE" ] && awk "{exit !(\$1<600)}" /proc/uptime && ! pgrep -u "$(id -u)" -x dtach >/dev/null && pgrep -u "$(id -u)" -x claude >/dev/null; then
+  pkill -u "$(id -u)" -x claude
+  for _ in $(seq 1 15); do pgrep -u "$(id -u)" -x claude >/dev/null || break; sleep 1; done
+  log "🤖 herdr가 되살린 Claude를 끔 (원격 연결이 안 살아나서)"
 fi
 # 메인 창이 마지막으로 쓴 대화(logs/main_session_id — main_session.sh 훅이 메시지마다 적음)를 --resume.
 #   파일 시각으로 고르면 herdr가 부팅 때 되살린 예전 대화가 '가장 최근'이 됨(11-30 재부팅 시험).
@@ -114,10 +122,11 @@ if [ -z "$MAIN" ] || [ "$MAIN" = "$QAID" ] || [ ! -f "$PROJ/$MAIN.jsonl" ]; then
   log "⚠️ 적어 둔 메인 대화 번호를 못 씀(${MAIN:-없음}) — 가장 최근 대화로"
   MAIN="$(ls -t "$PROJ"/*.jsonl 2>/dev/null | grep -vF "${QAID:-없음}" | head -1)"; MAIN="$(basename "${MAIN:-}" .jsonl)"
 fi
-[ $RUN = 1 ] && start "$C" "cd $DIR && (claude ${MAIN:+--resume $MAIN} --remote-control \"$RC_NAME\" || [ \$? -gt 128 ] || claude --remote-control \"$RC_NAME\")" \
-  "🤖 Claude 시작 — 직전 대화(${MAIN:-새 대화}) 이어서, Remote Control: $RC_NAME" 20
+keep main "$C" "--remote-control $RC_NAME" \
+  "claude ${MAIN:+--resume $MAIN} --remote-control \"$RC_NAME\" || [ \$? -gt 128 ] || claude --remote-control \"$RC_NAME\"" \
+  "🤖 Claude 시작 — 직전 대화(${MAIN:-새 대화}) 이어서, Remote Control: $RC_NAME"
 
-if [ -n "$Q" ] && ! pgrep -u "$(id -u)" -f -- "$QAID" >/dev/null; then
+if [ -n "$Q" ]; then
   if [ -f "$PROJ/$QAID.jsonl" ]; then QC="STOCKVIEW_PANE=QA claude --resume $QAID --remote-control 'StockView QA'"; else QC="QA_SESSION=$QAID bash scripts/qa_agent.sh"; fi
-  start "$Q" "cd $DIR && $QC" "🔍 QA 시작 ($QAID)" 20
+  keep qa "$Q" "$QAID" "$QC" "🔍 QA 시작 ($QAID)"
 fi

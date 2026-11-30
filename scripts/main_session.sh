@@ -6,7 +6,7 @@
 # 훅 출력은 대화에 들어가므로 아무것도 출력하지 않고, 실패해도 대화를 막지 않는다(항상 0).
 exec >/dev/null 2>&1
 IN="$(cat)"
-[ -n "$HERDR_PANE_ID" ] && [ -z "$STOCKVIEW_PANE" ] || exit 0
+[ -z "$STOCKVIEW_PANE" ] && [ -n "$HERDR_PANE_ID$KEEP_NAME" ] || exit 0
 OUT="${MAIN_SESSION_FILE:-$(cd "$(dirname "$0")/.." && pwd)/logs/main_session_id}"
 export PYTHONUTF8=1
 ID="$(printf '%s' "$IN" | python3 -c "
@@ -20,8 +20,11 @@ while [ "${p:-0}" -gt 1 ]; do
   p="$(awk '/^PPid:/{print $2}' "/proc/$p/status")"
 done
 [ "$n" -le 1 ] || exit 0
-LABEL="$(timeout 3 herdr pane get "$HERDR_PANE_ID" | python3 -c "import json,sys;print(json.load(sys.stdin)['result']['pane'].get('label',''))")"
-[ "$LABEL" = "🤖 Claude" ] || exit 0
+if [ -n "$KEEP_NAME" ]; then [ "$KEEP_NAME" = main ] || exit 0   # keep_claude.sh로 켠 것 — 창을 다시 만들면 HERDR_PANE_ID가 옛 번호라 이름으로 본다 (12-01)
+else
+  LABEL="$(timeout 3 herdr pane get "$HERDR_PANE_ID" | python3 -c "import json,sys;print(json.load(sys.stdin)['result']['pane'].get('label',''))")"
+  [ "$LABEL" = "🤖 Claude" ] || exit 0
+fi
 mkdir -p "$(dirname "$OUT")"
 [ "$(cat "$OUT")" = "$ID" ] || { echo "$ID" >"$OUT.tmp.$$" && mv -f "$OUT.tmp.$$" "$OUT"; }
 exit 0
