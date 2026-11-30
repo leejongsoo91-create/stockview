@@ -113,6 +113,17 @@ if ($p.perWorktree) {
     foreach ($c in $p.columns) { $columns += , @($c) }
 }
 
+# browserFile: the address lives in a git-ignored file (public repo), first line = https URL
+foreach ($col in $columns) {
+    foreach ($s in $col) {
+        if (-not $s.browserFile) { continue }
+        $f = Join-Path $Project $s.browserFile
+        $u = if (Test-Path -LiteralPath $f) { "$(Get-Content -LiteralPath $f -Encoding UTF8 -TotalCount 1)".Trim() } else { '' }
+        if ($u -notmatch '^https://[A-Za-z0-9.-]+(/\S*)?$') { throw "$($s.browserFile): first line must be an https address (file missing or wrong)" }
+        $s | Add-Member -NotePropertyName browser -NotePropertyValue $u -Force
+    }
+}
+
 if ($DryRun) {
     Write-Host "Preset $key ($($p.title)) -> workspace $wsName  existing=$([bool]$existing)"
     for ($c = 0; $c -lt $columns.Count; $c++) {

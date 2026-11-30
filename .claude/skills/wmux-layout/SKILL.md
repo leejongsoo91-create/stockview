@@ -22,8 +22,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $f -Preset verify -Close    
 powershell -NoProfile -ExecutionPolicy Bypass -File $f -Preset parallel -Worktrees chart-fix,news-filter
 ```
 
-- `-Preset`은 키(basic/verify/focus/team/home/parallel) 또는 한글 title(기본/화면확인/집중/팀/집서버/병렬) 둘 다 받는다.
+- `-Preset`은 키(basic/verify/focus/team/home/dev/parallel) 또는 한글 title(기본/화면확인/집중/팀/집서버/개발서버/병렬) 둘 다 받는다.
 - `home`(집서버, 11-20): 📊 집서버감시 + 📜 집서버 로그(`scripts/home_logs.sh`) — 작업 공간과 분리한 집 서버 전용 공간 `SV-home`
+- `dev`(개발서버, 11-30): 개발 CT의 herdr를 내장 브라우저로 연다(브라우저 터미널, 관리자 로그인 12시간). 주소는 git 제외 `api/dev-term-url.txt` 첫 줄(`browserFile`) — 새 PC에서는 이 파일부터 만든다
 - **WSL Claude에서 실행할 때**: `\\wsl.localhost\...` 경로로 바로 `-File`을 주면 `GetFullPath` 오류 → `cd /mnt/c && cmd.exe /c "pushd \\\\wsl.localhost\\Ubuntu\\root\\stockview && powershell -NoProfile -ExecutionPolicy Bypass -File .claude\\skills\\wmux-layout\\apply-layout.ps1 -Preset home"` (pushd가 드라이브 문자를 잡아 줌)
 - **지금 공간에 팀 창 채우기**: `.venv/bin/python scripts/team_up.py [--dry-run] [--with-helper]` — `finviz-app`/`SV-*` 공간에서 없는 QA·서버·서버감시 창만 만든다(메인 Claude 새로 안 띄움). 작업 착수 시 기본으로 실행
 - `team`(팀): 메인 Claude + QA 전담 Claude(`scripts/qa_agent.sh`, 코드 수정 금지·점검만) + 서버 + 서버감시(`scripts/server_watch.sh 5001 30`, Claude 없이 30초마다 API 점검) + 집서버감시(`server_watch.sh home 60`, 집 서버 Tailscale 주소 — `api/home-server-url.txt`)
@@ -57,6 +58,7 @@ $W = "$env:LOCALAPPDATA\wmux\bin\wmux.cmd"
 
 - `columns`: 왼쪽부터 세로 줄 배열, 줄 안은 위에서부터 창
 - 창: `name`(창 이름, 터미널 제목으로 설정) · `cmd`(시작 명령) · `cwd`(프로젝트 기준 상대경로) · `port`(서버 포트, PORT 환경변수로도 전달) · `browser`(옆에 내장 브라우저로 열 주소, 127.0.0.1이면 서버 뜰 때까지 최대 90초 대기)
+- `browserFile`: `browser` 대신, git 제외 파일 첫 줄의 https 주소를 연다(공개 저장소에 주소를 쓰지 않기 위해). 파일이 없으면 아무것도 만들지 않고 멈춤
 - `perWorktree` + `portBase`: `columns` 대신. `-Worktrees`의 이름마다 줄 하나, `{wt}`·`{port}` 치환
 
 ## 알려진 제약 (2026-11-01 wmux 4.13.0 확인)
