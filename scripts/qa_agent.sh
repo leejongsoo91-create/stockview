@@ -10,4 +10,6 @@ ROLE='너는 이 세션에서 StockView QA 담당이야. 규칙: (1) 코드·문
 
 TASK="${1:-지금은 점검하지 말고 \"QA 대기 중\"이라고만 답한 뒤 지시를 기다려.}"
 
-exec bash scripts/pane.sh 🔍 QA -- claude "${ROLE} 첫 작업: ${TASK}"
+ARGS=()   # 개발 CT: 대화 번호를 정해 두면(QA_SESSION) 재부팅 뒤 같은 QA 대화를 잇고 휴대폰에서도 보임
+[ -n "$QA_SESSION" ] && ARGS=(--session-id "$QA_SESSION" --remote-control "StockView QA")
+exec bash scripts/pane.sh 🔍 QA -- claude "${ARGS[@]}" "${ROLE} 첫 작업: ${TASK}"
