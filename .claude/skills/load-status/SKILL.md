@@ -58,4 +58,4 @@ description: StockView 작업 현황 보고서 출력 — 사용자가 "불러�
 - CHANGELOG와 git 이력이 다르면 git을 사실로 보고, 차이를 "확인 필요"에 적는다 (CHANGELOG는 고치지 않는다 — 보고만).
 - 보고 후 사용자가 항목을 고르면 `work-report` 스킬의 작업계획서로 이어간다.
 - **자동 점검에 ❌가 있으면** 다른 작업보다 먼저 사용자에게 보여 주고 확인을 받은 뒤 진행한다(사용자 요청 11-21: "작업 시작할 때 점검 내용을 불러와 주면 확인하고 진행").
-- 점검 스크립트(`scripts/server_check.py`)를 고쳤으면 감시 CT에도 넣어야 반영된다. 서버 PC 열쇠는 결과 읽기만 되므로: `scripts/ops/README.md`의 `update-check`를 설치했으면 `ssh sv-monitor update-check`, 아니면 노트북에서 `scp`(결정 006)를 사용자에게 안내한다.
+- 점검 스크립트(`scripts/server_check.py`)를 고쳤으면 감시 CT에도 넣어야 반영된다. 푸시한 뒤 `ssh sv-monitor update-check`(11-30 설치).

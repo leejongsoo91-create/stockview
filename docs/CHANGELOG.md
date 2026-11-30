@@ -6,6 +6,7 @@
 > 상세 경위는 [specs/work-history-detail.md](specs/work-history-detail.md)(~11-01) · [specs/plan-legacy.md](specs/plan-legacy.md)(옛 PLAN.md 원본), 결정 배경은 [decisions/](decisions/).
 
 ## 2026-11
+- 11-30 | 환경 | **서버 PC 분리 마침** (사용자 목표): 제한 명령 `ssh sv-monitor update-check`·`ssh sv-home data-check` 설치(사용자, 다른 명령 거절 확인), 감시 CT에 KIS 점검 들어감, 노트북 5001·herdr 자동 실행 끔(캡처로 확인), 집 Wi-Fi 직접 연결 확인, 노트북 캡처는 경로만 붙이면 그 그림 하나만 받아 읽음(svdev로 붙어 있을 때, 노트북·서버 홈 폴더 도구 — 저장소 밖). KIS 앱 키는 홈페이지에 재발급이 없고 해지뿐이라 그대로 두기로 | (이번 커밋)
 - 11-30 | 버그 | **재부팅 뒤 메인 Claude가 예전 대화로 열리던 문제** (재부팅 시험에서 발견, 사용자 "대화 이어가져야지 그러지 않으면 안 돼"): 부팅 때 herdr가 자기가 기억한 예전 대화를 잠깐 되살려 그 파일이 '가장 최근'이 된 것으로 보임(herdr 저장본에 예전 번호 확인). → 메인 창에서 메시지를 보낼 때마다 `scripts/main_session.sh`(UserPromptSubmit 훅)가 대화 번호를 `logs/main_session_id`에 적고, 자동 시작은 그 번호를 먼저 씀(없으면 예전 방식). SessionStart에는 걸지 않음(되살린 예전 대화가 번호를 덮음). QA·보조 창·Claude 안에서 부른 Claude는 적지 않음. 탭 이름도 지금 이름으로 맞춤. 가짜 환경 10항목, 이번 실패 상황 재현(예전 코드는 예전 대화, 새 코드는 맞는 대화), 실제 재부팅 2차 시험은 아직 | (이번 커밋)
 - 11-30 | 문서·환경 | **작업 기준을 서버 PC로** (사용자 목표 "서버 PC로 옮겨 완전히 분리해서 작업"): CLAUDE.md·스킬 4개·python 규칙의 실행·재시작·캡처·팀 창을 개발 CT 기준으로, 노트북(WSL·wmux)은 "노트북에서 쓸 때"로 표시. 팀 창은 `scripts/dev_ct_autostart.sh`(실제 실행해 창 변화 0 확인, Claude가 부르면 Claude를 끄지 않음). `scripts/ops/` — 감시 CT `update-check`(GitHub main의 점검 파일만, 인자 없음)·집 서버 `data-check`(읽기 전용 요약) **초안과 설치 안내, 설치는 사용자** (임시 폴더·집 서버 사본으로 시험) | (이번 커밋)
 - 11-30 | 환경 | **wmux "개발서버"(`dev`) 프리셋을 터미널 접속으로** (사용자 "wmux에서 바로 열리게"): 내장 브라우저는 로그인이 따로라 막힘 → `svdev`를 바로 실행(19:07 손으로 접속 확인). 브라우저 방식은 `devweb`(개발서버-웹)으로 남김. 노트북 wmux에서 바로 열리는 것 사용자 확인 | fc9dc8c

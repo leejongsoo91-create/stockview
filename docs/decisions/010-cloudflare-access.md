@@ -57,8 +57,8 @@
   | 남의 PC (비상용, 사용자 결정 11-30) | 브라우저 터미널 `term.<도메인>` — Access 앱 type `ssh`(브라우저 SSH) + 짧은 수명 인증서(앱 CA 공개키 → 개발 CT `/etc/ssh/ca.pub`, `TrustedUserCAKeys`, `cf_setup.py`가 `api/term-ca.pub`에도 저장). 관리자만·12시간 |
 - **개발 CT의 권한** (열쇠마다 범위를 좁힘)
   - GitHub: 저장소 배포 키 `stockview-dev-ct`(읽기·쓰기, 이 저장소만) — `~/.ssh/id_github_stockview`, origin은 `git@github.com:…`
-  - 집 서버: `~/.ssh/id_sv_ops` → 집 서버 root `authorized_keys`에 `from="집 안 대역",command="/usr/local/bin/sv-gate",restrict`. 허용 명령만: `ssh sv-home version|status|deploy|deploy-norestart|logs N` (그 외 거절, `journalctl -t sv-gate`에 남음). 리셋 훅의 버전 확인 명령도 받음
-  - 감시 CT: 같은 열쇠 → `/usr/local/bin/sv-read` — 점검 결과 읽기(`server_check.py --report`가 보내는 명령) 하나만
+  - 집 서버: `~/.ssh/id_sv_ops` → 집 서버 root `authorized_keys`에 `from="집 안 대역",command="/usr/local/bin/sv-gate",restrict`. 허용 명령만: `ssh sv-home version|status|deploy|deploy-norestart|logs N|data-check`(data-check = 데이터 상태 요약, 11-30) (그 외 거절, `journalctl -t sv-gate`에 남음). 리셋 훅의 버전 확인 명령도 받음
+  - 감시 CT: 같은 열쇠 → `/usr/local/bin/sv-read` — 점검 결과 읽기(`server_check.py --report`가 보내는 명령)와 `update-check`(GitHub main의 점검 파일로 바꾸기, 인자 없음, 11-30)
 - **부팅 자동 시작**: `sv-dev-autostart.service`(oneshot, KillMode=process) → `scripts/dev_ct_autostart.sh` — herdr 서버가 없으면 띄우고(작업 PC 🛠 개발 서버 연결이 먼저 띄우기도 함 — 그래서 서버를 별도 서비스로 두면 "이미 실행 중" 실패 반복), 복원이 끝난 뒤 없는 창만 만들고, 🖥에 서버 기록, 🤖에 `claude --continue --remote-control "StockView 개발"`. herdr가 되살린 Claude(`--resume`)는 원격 연결이 안 살아나(code 4090) 끄고 새로 켬. 재부팅 4번 시험
 - **화면 캡처**: Playwright 1.49 + 한글 글꼴(`fonts-noto-cjk`) — `node ~/.local/share/sv-playwright/shot.js <주소> <파일> [탭]`
 - **메모리**: 작업 PC와 따로 쌓임 — 11-30 작업 PC 것을 복사(+개발 CT 전용 `dev-ct-this-machine`). 메인을 옮길 때(12-03 뒤) 한 번 더 맞추고 그 뒤엔 개발 CT 쪽만
