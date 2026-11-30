@@ -6,6 +6,7 @@
 토큰은 하루짜리라 api/kis_token_real.json에 저장해 재사용 (재발급은 1분에 1번만 허용됨).
 호출 한도가 초당 약 3번(11-26 측정)이라 모든 요청을 한 줄로 세워 0.35초 간격을 둔다.
 """
+import base64
 import json
 import logging
 import os
@@ -25,7 +26,11 @@ _GAP = 0.35
 _lock = threading.Lock()          # 호출 간격·토큰 발급을 한 줄로
 _last_call = 0.0
 _token: dict = {}
-_token_fail_at = 0.0
+_token_try_at = 0.0               # 마지막 재발급 요청 (성공·실패 모두 — 1분에 1번만 허용)
+_token_bad: set[str] = set()      # KIS가 만료·무효라고 한 토큰 (파일에 남아 있어도 다시 안 씀)
+_token_bad_at = 0.0               # 마지막으로 토큰을 버린 시각
+_TOKEN_ERR = ("EGW00121", "EGW00123")   # 무효·만료 토큰
+_stat = {"ok_at": 0.0, "err_at": 0.0, "err": "", "fails": 0}   # 연속 실패 수 — 자동 점검용(토큰·키 없음)
 
 
 def _keys() -> tuple[str, str] | None:
@@ -41,9 +46,50 @@ def enabled() -> bool:
     return _keys() is not None
 
 
+def _jwt_exp(tok: str) -> float:
+    """토큰 안에 적힌 실제 만료 시각 (못 읽으면 0). KIS는 6시간 안에 다시 요청하면 쓰던 토큰을 그대로 주므로
+    받은 시각 + 24시간으로 계산하면 실제보다 늦게 잡힌다 (11-30 집 서버 만료 토큰 반복 사용)."""
+    try:
+        p = tok.split(".")[1]
+        return float(json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))["exp"])
+    except (IndexError, KeyError, TypeError, ValueError):
+        return 0.0
+
+
+def _real_exp(tok: str, saved: float) -> float:
+    j = _jwt_exp(tok)
+    return min(saved, j) if j else saved
+
+
+def _note(ok: bool, err: str = "") -> None:
+    if ok:
+        _stat.update(ok_at=time.time(), fails=0)
+    else:
+        _stat.update(err_at=time.time(), err=err[:120], fails=_stat["fails"] + 1)
+
+
+def status() -> dict:
+    """KIS 조회 상태 (토큰·키 없음). fails = 마지막 성공 뒤 토큰·통신 실패 횟수."""
+    return {"enabled": enabled(), **_stat, "token_exp": _token.get("exp", 0)}
+
+
+def _drop_token(tok: str) -> bool:
+    """KIS가 만료라고 한 토큰을 버린다. 다시 시도할 만하면 True. _lock 안에서 부른다.
+    새로 받은 토큰까지 곧바로 만료라고 하면 10분 기다린다 (재발급을 되풀이하지 않게)."""
+    global _token, _token_bad_at
+    if _token.get("tok") != tok:       # 다른 스레드가 이미 새로 받음
+        return True
+    if time.time() - _token_bad_at < 600:
+        return False
+    _token_bad_at = time.time()
+    _token_bad.add(tok)
+    _token = {}
+    return True
+
+
 def _get_token() -> str | None:
     """실전 접속 토큰 (파일 캐시, 만료 10분 전 재발급). _lock 안에서 부른다."""
-    global _token, _token_fail_at
+    global _token, _token_try_at
     now = time.time()
     if _token.get("exp", 0) > now + 600:
         return _token["tok"]
@@ -51,47 +97,54 @@ def _get_token() -> str | None:
     try:
         with open(path, encoding="utf-8") as f:
             t = json.load(f)
-        if t.get("exp", 0) > now + 600:
+        t = {"tok": t["tok"], "exp": _real_exp(t["tok"], t.get("exp", 0))}
+        if t["tok"] not in _token_bad and t["exp"] > max(now, _token.get("exp", 0)):
             _token = t
-            return t["tok"]
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
-    if now - _token_fail_at < 65:      # 재발급 1분 제한
-        return None
+    if _token.get("exp", 0) > now + 600:
+        return _token["tok"]
+    still = _token["tok"] if _token.get("exp", 0) > now else None   # 10분 안에 끝나지만 아직 쓸 수 있는 토큰
+    if now - _token_try_at < 65:       # 재발급 1분 제한
+        return still
     k = _keys()
     if not k:
         return None
+    _token_try_at = now
     try:
         j = requests.post(REAL_BASE + "/oauth2/tokenP", json={"grant_type": "client_credentials", "appkey": k[0], "appsecret": k[1]},
                           timeout=15).json()
     except Exception as e:
-        _token_fail_at = now
-        log.warning(f"KIS 토큰 실패: {e}")
-        return None
+        log.warning(f"KIS 토큰 실패: {type(e).__name__}")
+        return still
     if "access_token" not in j:
-        _token_fail_at = now
         log.warning(f"KIS 토큰 실패: {j.get('error_code')} {j.get('error_description')}")
-        return None
-    _token = {"tok": j["access_token"], "exp": now + int(j.get("expires_in", 86400))}
+        return still
+    tok = j["access_token"]
+    _token = {"tok": tok, "exp": _real_exp(tok, now + int(j.get("expires_in", 86400)))}
+    _token_bad.discard(tok)
+    log.info(f"KIS 토큰 새로 받음 — 만료 {time.strftime('%m-%d %H:%M:%S', time.localtime(_token['exp']))}")
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(_token, f)
     except OSError as e:
         log.warning(f"KIS 토큰 저장 실패: {e}")
-    return _token["tok"]
+    return tok
 
 
 def get(path: str, tr_id: str, params: dict, retry: int = 2) -> dict | None:
-    """실전 조회 GET. 초당 한도 초과(EGW00201)면 잠깐 쉬고 다시."""
+    """실전 조회 GET. 초당 한도 초과(EGW00201)면 잠깐 쉬고, 토큰 만료면 새로 받아 한 번 더."""
     global _last_call
     k = _keys()
     if not k:
         return None
-    for attempt in range(retry + 1):
+    renewed = False
+    for attempt in range(retry + 2):   # +1은 토큰을 새로 받았을 때
         with _lock:
             tok = _get_token()
             if not tok:
+                _note(False, "토큰 없음")
                 return None
             wait = _GAP - (time.time() - _last_call)
             if wait > 0:
@@ -103,10 +156,21 @@ def get(path: str, tr_id: str, params: dict, retry: int = 2) -> dict | None:
             j = r.json()
         except Exception as e:
             log.warning(f"KIS {tr_id}: {e}")
+            _note(False, type(e).__name__)
             return None
         if j.get("rt_cd") == "0":
+            _note(True)
             return j
-        if j.get("msg_cd") == "EGW00201" and attempt < retry:
+        if j.get("msg_cd") in _TOKEN_ERR:
+            with _lock:
+                again = not renewed and _drop_token(tok)
+            if again:
+                renewed = True
+                continue
+            _note(False, f"{j.get('msg_cd')} {str(j.get('msg1', '')).strip()}")
+        elif str(j.get("msg_cd") or "").startswith("EGW") and j.get("msg_cd") != "EGW00201":
+            _note(False, f"{j.get('msg_cd')} {str(j.get('msg1', '')).strip()}")
+        if j.get("msg_cd") == "EGW00201" and attempt < retry + renewed:
             time.sleep(1.0)
             continue
         log.info(f"KIS {tr_id} {j.get('msg_cd')} {str(j.get('msg1', '')).strip()}")

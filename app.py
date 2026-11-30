@@ -216,7 +216,7 @@ def _access_gate():
         return jsonify({"error": "관리자 전용"}), 403
 
 
-_OWNER_ONLY = ("/api/paper/",)          # 손님 금지 — 모의투자(12-03 뒤 사람별 계좌로 바꿀 때 뺀다)
+_OWNER_ONLY = ("/api/paper/", "/api/kis-status")          # 손님 금지 — 모의투자(12-03 뒤 사람별 계좌로 바꿀 때 뺀다)
 _owner_sids: set = set()                # 관리자 화면의 실시간 연결 — 모의투자 체결·계좌 알림은 여기로만
 
 
@@ -3777,6 +3777,12 @@ def economic_calendar():
 @app.route("/api/cache/status")
 def cache_status():
     return jsonify(cache.status())
+
+
+@app.route("/api/kis-status")
+def kis_status():
+    """KIS 조회 상태 — 자동 점검용 (토큰·키 없음, 관리자만)."""
+    return jsonify(kis.status())
 
 
 # ── 더미 OHLCV 폴백 ──────────────────────────────────────────────────────────

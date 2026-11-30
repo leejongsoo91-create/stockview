@@ -106,7 +106,7 @@
 | 조건검색 | `/api/cond-search`(프리셋·결과·준비 상태, 장 밖에 재시작했으면 `last_day`), `/api/cond-search/history?preset=&days=`(잡힌 기록·수익). 키움과 다를 수 있는 점: 과거 거래대금은 종가×거래량 근사, 일목 선행스팬은 25봉 전 계산값, 환기종목은 KIS `invt_caful_yn`으로 판정, 이자보상배율은 DART 영업이익 ÷ 현금흐름표 이자 지급, 재무 PER = 현재가 ÷ 최근 연간 EPS, 파라볼릭 SAR은 최근 140봉(5분봉은 3거래일)부터 계산 |
 | 모의투자 | `/api/paper/state`, `/api/paper/quote/<code>`, `/api/paper/rounds`, POST `/api/paper/order`(세션 생략 = 통합 주문 auto)·`cancel`·`reset`(헤더 `X-StockView: paper` 필수). quote에 `phase`(지금 장·끝나는 시각·안내). 소켓: 보내기 `paper_watch`, 받기 `paper_book`·`paper_tick`·`paper_fill`·`paper_acct`. 환경변수 `STOCKVIEW_KIS_WS=1`(웹소켓, 한 서버만), 시험용 `STOCKVIEW_PAPER_NOW`·`STOCKVIEW_PAPER_DB` |
 | 캘린더 | `/api/earnings`, `/api/economic-calendar` |
-| 운영 | `/api/cache/status` |
+| 운영 | `/api/cache/status`, `/api/kis-status`(KIS 연속 실패·마지막 성공 — 자동 점검용, 토큰·키 없음, 관리자만) |
 
 신호 계열(`daily-signals`, `volume-surges`, `candle-patterns`, `rsi-divergence`, `52w-movers`, `earnings-signals`)은 전부 `daily_signals` 캐시 하나에서 파생된다.
 

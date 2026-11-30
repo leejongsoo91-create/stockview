@@ -10,7 +10,7 @@
   us-pre    평일 04:40 뉴욕  미국 프리 — 프리 표시, 등락 = 전일 종가 대비
   us-after  평일 16:40 뉴욕  미국 장 마감 — 애프터 표시, 등락 = 전일 종가 대비, 오늘 시장 거래 저장, 하락 종목 존재
 휴장일(그날 체결이 없으면)은 ❌ 대신 "휴장"으로 기록한다.
-모든 점검에 공통: 뉴스·리포트·종목 뉴스 중 영어 제목인데 한글 번역이 없는 것 0건 (11-28, 휴장일에도 확인), 로그인 페이지 살아 있음(11-29, SV_LOGIN_URL).
+모든 점검에 공통: 뉴스·리포트·종목 뉴스 중 영어 제목인데 한글 번역이 없는 것 0건 (11-28, 휴장일에도 확인), 로그인 페이지 살아 있음(11-29, SV_LOGIN_URL), KIS 조회가 연속 실패 중이 아님(11-30).
 
 사용:
   python3 scripts/server_check.py kr-close                 # 결과 출력 + 기록 (작업 PC에서 시험할 때)
@@ -283,6 +283,22 @@ def check_login(ch: Check):
     ch.add("로그인 페이지", st == "OK", f"상태 {st}")
 
 
+# ── 공통: KIS 조회 ─────────────────────────────────────────────────────────────
+def check_kis(base: str, ch: Check):
+    """11-30: 집 서버가 만료된 KIS 토큰을 몇 시간 동안 되풀이해 썼는데 점검이 ✅였던 일 → 연속 실패 3번 이상이면 ❌.
+    KIS를 부를 일이 없는 시간도 있어 '최근 성공'은 보지 않는다 (재시작 뒤엔 0부터)."""
+    try:
+        s = get_json(f"{base}/api/kis-status")
+    except Exception as e:
+        ch.add("KIS 조회", False, f"상태를 못 받음 ({type(e).__name__} — 옛 버전이거나 응답 없음)")
+        return
+    hm = lambda t: f"{datetime.fromtimestamp(t, KST):%m-%d %H:%M}" if t else "없음"
+    n = s.get("fails") or 0
+    ch.add("KIS 조회", bool(s.get("enabled")) and n < 3,
+           f"연속 실패 {n}번 · 마지막 성공 {hm(s.get('ok_at'))}" + (f" · {s.get('err')} ({hm(s.get('err_at'))})" if n else "") +
+           ("" if s.get("enabled") else " · 키 없음"))
+
+
 # ── 기록·알림·보고 ─────────────────────────────────────────────────────────────
 def log_path() -> Path:
     p = Path(os.environ.get("SV_CHECK_LOG") or "/var/lib/sv-check/results.jsonl")
@@ -316,6 +332,7 @@ def run(mode: str, send: bool) -> int:
     try:
         status, ch = (check_kr if mode.startswith("kr") else check_us)(mode, base_url())
         check_login(ch)
+        check_kis(base_url(), ch)
         try:
             check_news_tr(base_url(), ch)
         except Exception as e:
