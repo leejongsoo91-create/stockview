@@ -266,6 +266,14 @@ def price(code: str, mkt: str = "UN") -> dict | None:
             "high": _i(o.get("stck_hgpr")), "low": _i(o.get("stck_lwpr")), "upper": _i(o.get("stck_mxpr")), "lower": _i(o.get("stck_llam"))}
 
 
+def nxt_listed(code: str) -> bool | None:
+    """넥스트레이드에서 거래하는 종목인지. 조회를 못 했으면 None (아님과 구분 — 11-30)."""
+    j = get(_Q + "inquire-price", "FHKST01010100", {"FID_COND_MRKT_DIV_CODE": "NX", "FID_INPUT_ISCD": code})
+    if j is None:
+        return None
+    return bool(_i((j.get("output") or {}).get("stck_prpr")))
+
+
 def overtime(code: str) -> dict | None:
     """시간외 단일가 현재 {price, vol, upper, lower} (체결 없으면 price 0)."""
     j = get(_Q + "inquire-overtime-price", "FHPST02300000", {"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": code})

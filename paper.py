@@ -158,7 +158,13 @@ class Paper:
                 pass
             con.commit()
         self.last_price: dict[str, int] = {}     # 종목 → 마지막 체결가 (평가용)
+        self.last_at: dict[str, float] = {}      # 종목 → 그 값을 받은 시각 (오래되면 평가 기록 안 함)
         self._auc_done: set = set()              # (날짜, 'open'|'close', 종목) — 동시호가 체결 처리 끝남
+
+    def mark(self, code: str, price) -> None:
+        """방금 받은 현재가."""
+        self.last_price[code] = int(price)
+        self.last_at[code] = time.time()
 
     def _db(self):
         con = sqlite3.connect(self.path, timeout=10)
@@ -232,12 +238,17 @@ class Paper:
                 qty[o["code"]] = qty.get(o["code"], 0) + left
         return cash, qty
 
-    def snapshot_equity(self) -> None:
+    def snapshot_equity(self, max_age: float = 120) -> bool:
+        """평가 기록 한 줄. 보유 종목 중 시세가 max_age초보다 오래된 것이 있으면 남기지 않는다 (옛 가격이 새 기록처럼 쌓임 — 11-30)."""
         with self._lock, closing(self._db()) as con:
             r = self._round(con)
             if r:
+                held = [p["code"] for p in con.execute("SELECT code FROM positions WHERE round_id=? AND qty>0", (r["id"],))]
+                if any(time.time() - self.last_at.get(c, 0) > max_age for c in held):
+                    return False
                 con.execute("INSERT INTO equity VALUES (?,?,?)", (r["id"], time.time(), self._equity(con, r)))
                 con.commit()
+        return True
 
     # ── 주문 ─────────────────────────────────────────────────────────────
     def place(self, code: str, name: str, side: str, otype: str, price: int | None, qty: int, session: str,
@@ -305,7 +316,7 @@ class Paper:
             con.commit()
             oid = cur.lastrowid
         if quote.get("price"):
-            self.last_price[code] = int(quote["price"])
+            self.mark(code, quote["price"])
         # 바로 체결
         if kind == "cont":
             self.on_book(code, SESSIONS[eff][4], quote.get("asks") or [], quote.get("bids") or [], quote.get("price"))
@@ -431,7 +442,7 @@ class Paper:
         """호가가 들어왔을 때 연속 매매 주문 체결. asks/bids = [(가격, 잔량)] 최우선부터."""
         fills = []
         if last:
-            self.last_price[code] = int(last)
+            self.mark(code, last)
         for o in self._cont_orders(code, venue):
             book = asks if o["side"] == "buy" else bids
             left = o["qty"] - o["filled"]
@@ -463,7 +474,7 @@ class Paper:
     def on_trade(self, code: str, venue: str, price: float, vol: int, kind: str = "cont") -> list:
         """실제 체결이 들어왔을 때. kind: cont(연속)·open(9시 첫 체결)·close(종가 확정)·single(시간외 단일가 체결)."""
         price = int(price)
-        self.last_price[code] = price
+        self.mark(code, price)
         fills, now = [], now_kst()
         day0 = now.replace(hour=0, minute=0, second=0, microsecond=0)
         t_open, t_close = (day0 + timedelta(hours=9)).timestamp(), (day0 + timedelta(hours=15, minutes=30)).timestamp()

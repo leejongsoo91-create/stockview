@@ -2456,14 +2456,25 @@ def _pp_feed_venue(session: str | None) -> str:
     return "NX" if paper.SESSIONS[session][4] == "NX" else "UN"
 
 
-def _pp_nxt(code: str) -> bool:
-    """넥스트레이드에서 거래하는 종목인지 (12시간 캐시)."""
+def _pp_nxt_known(code: str) -> bool | None:
+    """넥스트레이드에서 거래하는 종목인지 (12시간 캐시). 조회를 못 했으면 None — 기억하지 않고 20초 뒤 다시."""
     k = f"pp_nx_{code}"
     v = cache.get_fresh(k)
     if v is None:
-        v = bool(kis.price(code, "NX")) if kis.enabled() else False
+        if not kis.enabled():
+            return False
+        if cache.get_fresh(k + "_fail"):
+            return None
+        v = kis.nxt_listed(code)
+        if v is None:
+            cache.set(k + "_fail", True, ttl=20)
+            return None
         cache.set(k, v, ttl=12 * 3600)
     return bool(v)
+
+
+def _pp_nxt(code: str) -> bool:
+    return bool(_pp_nxt_known(code))
 
 
 def _pp_auto(code: str, now=None) -> str | None:
@@ -2591,15 +2602,16 @@ def _paper_loop():
                         if pr:
                             PAPER.on_trade(o_code, v, pr["price"], 0, "cont")
                             PAPER.on_book(o_code, v, [], [], pr["price"])
-            # 보유만 하고 주문은 없는 종목 — 30초마다 현재가만 받아 평가액에 반영
+            # 보유 종목 중 시세가 안 들어오는 것 — 30초마다 현재가만 받아 평가액에 반영
             if op and t - last["held"] >= 30:
                 last["held"] = t
-                skip = PAPER.open_codes() | ({code} if code else set())
-                for h_code in {p["code"] for p in PAPER.state().get("positions") or []} - skip:
+                for h_code in {p["code"] for p in PAPER.state().get("positions") or []}:
+                    if t - PAPER.last_at.get(h_code, 0) < 25:       # 실시간·미체결 확인으로 방금 받은 종목
+                        continue
                     fv = _pp_feed_venue(_pp_auto(h_code, now) or "regular")
                     pr = (kis.price(h_code, fv) if fv in ("UN", "NX", "J") else None) or kis.price(h_code, "J")
                     if pr and pr.get("price"):
-                        PAPER.last_price[h_code] = int(pr["price"])
+                        PAPER.mark(h_code, pr["price"])
             # 동시호가: 9시 시가·15시 30분 종가로 (5분 동안 시도)
             # 시가는 정해지기 전엔 0으로 와서 기다리면 되지만, 현재가는 15:30:00~15:30:0x 동안 아직 15:20 직전 값이다.
             # → 종가는 KRX 최근 체결 시각이 15:30:00 이후(15:40 전)로 찍힌 뒤에만 그 가격으로 (11-27 QA ❌ 수정)
@@ -2636,7 +2648,8 @@ def _paper_loop():
                     _pp_emit("paper_acct", st)
             if op and t - last["equity"] >= 300:
                 last["equity"] = t
-                PAPER.snapshot_equity()
+                if not PAPER.snapshot_equity():
+                    log.warning("모의투자: 보유 종목 시세가 오래돼 평가 기록을 건너뜀")
         except Exception as e:
             log.warning(f"모의투자 루프 오류: {e}")
         time.sleep(1)
@@ -2796,16 +2809,23 @@ def paper_order_api():
     sess = d.get("session") or paper.AUTO
     if not c:
         return jsonify({"error": "종목을 고르세요"}), 400
-    nx = _pp_nxt(c)
+    nx = _pp_nxt_known(c)
+    pr = kis.price(c, "J") if nx is not None else None
+    if not pr:                                                # 시세 없이 받으면 거래소·가격 범위를 틀리게 정함 (11-30)
+        return jsonify({"error": "지금 시세를 받지 못해 주문을 받을 수 없어요. 잠시 뒤 다시 해 주세요"}), 503
     eff = _pp_auto(c) if sess == paper.AUTO else sess
     venue = _pp_feed_venue(eff)
-    pr = kis.price(c, "J") or {}
     q = _pp_q.get(c) or {}
-    if venue != "OT" and (not q.get("book") or time.time() - q["book"].get("at", 0) > 5 or q["book"].get("venue") != venue):
+    t0 = time.time()
+    fresh = lambda x, age: bool(x) and x.get("venue") == venue and (x.get("at", 0) >= t0 or t0 - x.get("at", 0) <= age)
+    if venue != "OT" and not (fresh(q.get("book"), 5) and fresh(q.get("trade"), 35)):   # 실시간은 체결이 뜸할 수 있어 35초(30초마다 보정 조회)
         _pp_rest_focus(c, venue)
         q = _pp_q.get(c) or {}
-    book = q.get("book") or {}
-    quote = {"price": (q.get("trade") or {}).get("price") or pr.get("price"), "prev_close": pr.get("prev_close"),
+    book = q.get("book") if fresh(q.get("book"), 5) else {}
+    last = q["trade"].get("price") if fresh(q.get("trade"), 35) else None
+    if eff in paper.SESSIONS and paper.SESSIONS[eff][3] == "cont" and not (book and last):
+        return jsonify({"error": "지금 호가를 받지 못해 주문을 받을 수 없어요. 잠시 뒤 다시 해 주세요"}), 503
+    quote = {"price": last or pr.get("price"), "prev_close": pr.get("prev_close"),
              "close": pr.get("price"), "upper": pr.get("upper"), "lower": pr.get("lower"),
              "asks": book.get("asks") or [], "bids": book.get("bids") or []}
     if venue == "NX" and not nx:
