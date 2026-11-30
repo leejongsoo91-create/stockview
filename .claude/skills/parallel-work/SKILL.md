@@ -1,9 +1,9 @@
 ---
 name: parallel-work
-description: StockView에서 여러 작업을 wmux 창 여러 개로 동시에 진행하는 절차 — 작업마다 git worktree(별도 폴더+브랜치)와 별도 서버 포트를 배정하고, 끝나면 main에 합치고 정리. 사용자가 "동시에", "병렬로", "창 여러 개로", "따로 진행" 등을 요청할 때 사용.
+description: StockView에서 여러 작업을 창 여러 개로 동시에 진행하는 절차 — 작업마다 git worktree(별도 폴더+브랜치)와 별도 서버 포트를 배정하고, 끝나면 main에 합치고 정리. 사용자가 "동시에", "병렬로", "창 여러 개로", "따로 진행" 등을 요청할 때 사용.
 ---
 
-# 병렬 작업 (wmux + git worktree)
+# 병렬 작업 (herdr + git worktree)
 
 같은 폴더에서 Claude 여러 개가 파일을 동시에 고치면 서로 덮어쓴다. 작업마다 **폴더·브랜치·포트를 따로** 준다.
 
@@ -17,8 +17,8 @@ description: StockView에서 여러 작업을 wmux 창 여러 개로 동시에 �
 
 | 작업 | 브랜치 | 폴더 | 서버 포트 |
 |------|--------|------|----------|
-| 작업 A | `wt/<짧은이름>` | `../finviz-app-wt/<짧은이름>` | 5002 |
-| 작업 B | `wt/<짧은이름>` | `../finviz-app-wt/<짧은이름>` | 5003 |
+| 작업 A | `wt/<짧은이름>` | `../stockview-wt/<짧은이름>` | 5002 |
+| 작업 B | `wt/<짧은이름>` | `../stockview-wt/<짧은이름>` | 5003 |
 
 - 5001은 사용자가 평소 쓰는 메인 서버용으로 비워둔다.
 - 폴더는 프로젝트 **바깥**(형제 폴더)에 만든다 — 프로젝트 안에 두면 grep/검색에 중복으로 걸린다.
@@ -26,31 +26,32 @@ description: StockView에서 여러 작업을 wmux 창 여러 개로 동시에 �
 ## 2. worktree 만들기 (루트에서)
 
 ```bash
-git worktree add ../finviz-app-wt/<이름> -b wt/<이름>
+git worktree add ../stockview-wt/<이름> -b wt/<이름>
 # git에 없는 파일은 복사해야 동작함
-cp -r api ../finviz-app-wt/<이름>/              # API 키 (커밋 금지 폴더)
-cp data/kr_per_cache.json ../finviz-app-wt/<이름>/data/ 2>/dev/null   # 없으면 서버가 자동 재수집
+cp -r api ../stockview-wt/<이름>/              # API 키 (커밋 금지 폴더)
+cp data/kr_per_cache.json ../stockview-wt/<이름>/data/ 2>/dev/null   # 없으면 서버가 자동 재수집
 ```
 
-## 3. wmux에서 창 띄우기
+## 3. 창 띄우기
 
-- **기본 방법: `wmux-layout` 스킬의 "병렬" 프리셋** — worktree를 만든 뒤 한 줄로 worktree마다 Claude 창 + 서버 창(포트 5002부터 자동 배정)이 뜬다:
-  `powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\wmux-layout\apply-layout.ps1 -Preset parallel -Worktrees <이름1>,<이름2>`
-  작업이 끝나면 5단계 정리 전에 `-Preset parallel -Close`로 창을 닫는다(진행 중인 Claude가 있으면 사용자에게 먼저 확인)
-- 수동으로 할 때 — wmux 단축키: `Ctrl+D` 오른쪽 분할 / `Ctrl+Shift+D` 아래 분할 / `Ctrl+N` 새 워크스페이스 / `Ctrl+I` 알림
-- 각 창에서 해당 worktree 폴더로 이동해 `claude` 실행 → 작업 지시
-- 서버 확인이 필요하면 그 창에서 포트를 바꿔 실행:
-  WSL bash(worktree 폴더에서) `PORT=5002 /root/stockview/.venv/bin/python app.py`
-  / Windows 셸 `wsl -d Ubuntu -u root -- bash -lc 'cd /root/finviz-app-wt/<이름> && PORT=5002 /root/stockview/.venv/bin/python app.py'`
-  (메인의 `.venv`를 같이 쓴다. Windows `python`으로 띄우지 않는다)
+**서버 PC(herdr)** — worktree마다 탭 하나:
+```bash
+W=$(cd ../stockview-wt/<이름> && pwd)
+herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd "$W" --label <이름> --no-focus
+herdr pane list            # 새 탭의 pane_id 확인 (셸만 떠 있는 창인지 `herdr pane process-info --pane <id>`)
+herdr pane run <pane_id> "STOCKVIEW_PANE=<이름> claude"
+```
+- **켜진 Claude가 있는 창에 `pane run`을 하면 글자가 대화에 들어간다**(11-30 실제로 겪음) — 반드시 셸만 떠 있는지 보고 실행한다.
+- 서버 확인: worktree 폴더에서 `PORT=5002 <루트>/.venv/bin/python app.py` (메인의 `.venv`를 같이 쓴다). 여러 개를 동시에 켜면 시세 조회 제한에 걸리기 쉽다.
 - 검증은 `stockview-verify` 스킬을 쓰되 URL의 포트를 배정 포트로 바꾼다
-- wmux MCP(`wmux`)가 연결돼 있으면 창 분할·다른 창 터미널 확인·창 간 메시지를 도구로 할 수 있다. wmux 자체 "Multi Task" 기능(프롬프트 하나를 최대 8개 worktree로 쪼갬)도 있으나, 이 프로젝트는 작업계획서 승인 절차 때문에 위 수동 절차를 기본으로 한다.
+
+**노트북(wmux)에서 할 때만** — `wmux-layout` 스킬의 "병렬" 프리셋(`-Preset parallel`)은 노트북 폴더(`../finviz-app-wt`) 기준이다.
 
 ## 4. 합치기 (사용자가 커밋·병합을 요청한 뒤)
 
 ```bash
 # worktree 안에서: 작업 커밋 (CLAUDE.md 결과보고서 작성 후)
-git -C ../finviz-app-wt/<이름> add <파일들> && git -C ../finviz-app-wt/<이름> commit
+git -C ../stockview-wt/<이름> add <파일들> && git -C ../stockview-wt/<이름> commit
 # 루트(main)에서: 하나씩 병합, 충돌 나면 멈추고 사용자에게 보고
 git merge --no-ff wt/<이름>
 ```
@@ -62,7 +63,7 @@ git merge --no-ff wt/<이름>
 ## 5. 정리
 
 ```bash
-git worktree remove ../finviz-app-wt/<이름>   # 커밋 안 된 변경이 있으면 거부됨 → 사용자에게 확인
+git worktree remove ../stockview-wt/<이름>   # 커밋 안 된 변경이 있으면 거부됨 → 사용자에게 확인
 git branch -d wt/<이름>
 git worktree list                              # 남은 것 확인
 ```

@@ -16,9 +16,9 @@
 | 작업 **완료**, 커밋 직전 | `work-report` (B. 보고서) | 검증 → CHANGELOG·ROADMAP 기록 → 결과보고서 → 커밋 → 푸시 확인 |
 | 화면이 바뀌는 작업을 마침 / "확인해봐" | `stockview-verify` | 서버·API 점검 + Playwright 화면 캡처 |
 | "동시에", "병렬로", "창 여러 개로" | `parallel-work` | worktree·브랜치·포트 분리 |
-| "레이아웃", "창 배치", "화면확인 모드" | `wmux-layout` | wmux 프리셋 적용·전환 |
+| "레이아웃", "창 배치", "화면확인 모드" | `wmux-layout` (노트북 wmux 프리셋) | 서버 PC에서는 herdr로 창을 옮긴다(`herdr pane move` — 켜진 Claude·QA는 닫지 않음) |
 | **"정리하고 리셋"**, "리셋", "마무리", `/clear` 전 | `wrap-up` | 커밋·푸시·기록 확인 → 인수인계 노트 `logs/session-handoff.md`. 리셋 직후엔 훅(`scripts/session_snapshot.sh`)이 노트+상태를 자동으로 넣음 — ⚠️ 항목(푸시 대기·집 서버 미반영)은 먼저 알린다 |
-| **"불러오기"·작업 착수** 시 (메인 Claude만) | `.venv/bin/python scripts/team_up.py` | 없는 팀 창만 메인 옆에 추가: 🔍 QA · 🖥 서버 :5001 · 📊 서버감시 (이미 있으면 건너뜀, 보조 Claude는 요청 시 `--with-helper`). 환경변수 `STOCKVIEW_PANE`이 메인이 아닌 창(QA·보조)에서는 실행하지 않는다 |
+| **"불러오기"·작업 착수** 시 (메인 Claude만) | `bash scripts/dev_ct_autostart.sh` (서버 PC) | 없는 창만 추가: 메인(🤖) · QA(🔍 QA, 🔧 명령) · 서버(🖥 기록, 📋 집서버 오류) · 홈서버 공간. 켜진 창·Claude는 건드리지 않는다(셸만 떠 있는 창에만 명령). `STOCKVIEW_PANE`이 메인이 아닌 창(QA·보조)에서는 실행하지 않는다. 노트북 wmux에서만 `scripts/team_up.py` |
 
 작업을 시작할 때는 `docs/ROADMAP.md`의 **"진행 중"** 칸만 확인한다 (전체 이력은 읽지 않는다).
 
@@ -30,10 +30,10 @@
 2. **직접 확인한 것만 보고** — 테스트 결과는 실제로 확인한 항목만 체크한다. 화면 변경은 `stockview-verify`로 캡처까지 한 뒤 보고한다.
 3. **진행 과정은 한글로** 보여준다. 결과보고서에는 초보자용 설명을 넣는다.
 4. **GitHub 푸시는 확인 후에만** — 결과보고서 끝에 푸시 대기 커밋을 보여주고 승인받는다. 자동 푸시 금지 (공개 저장소, Render 배포 연결 가능성).
-5. **무료 도구만** — 검증·병렬 도구는 무료(wmux, Playwright MCP)만 쓴다. 유료 서비스·유료 API 호출(음성 브리핑 재생성 등)은 먼저 묻는다.
+5. **무료 도구만** — 검증·병렬 도구는 무료(herdr, wmux, Playwright)만 쓴다. 유료 서비스·유료 API 호출(음성 브리핑 재생성 등)은 먼저 묻는다.
 6. **기록은 docs/에** — 완료는 `docs/CHANGELOG.md` 맨 위 한 줄, 할 일은 `docs/ROADMAP.md`. 메모리에는 짧은 사실·선호만 남긴다.
-7. **wmux 프리셋 공간**을 닫거나 다시 만들기 전에는 진행 중인 Claude·서버가 있는지 확인하고 사용자에게 묻는다.
-8. **커밋 메시지에 `왜:` 한 줄** — 제목 아래 본문에 `왜: <작업한 이유>`를 쓴다. main에 커밋하면 노트북의 `.git/hooks/post-commit`(저장소에는 없음)이 90초 뒤 대시보드(LEE0011) 중앙관제 개발 창에 작업을 자동으로 남기고, 이 줄이 "작업 이유"가 된다. 바꾼 내용은 CHANGELOG 줄과 본문의 `- ` 줄에서 가져간다. 실패해도 커밋은 그대로이며 `.git/dev-work-hook.log`에 남는다. 이미 커밋한 것을 amend·rebase하면 기록이 겹칠 수 있으니 되도록 새 커밋으로 고친다.
+7. **herdr 창·wmux 프리셋 공간**을 닫거나 다시 만들기 전에는 진행 중인 Claude·서버가 있는지 확인하고 사용자에게 묻는다.
+8. **커밋 메시지에 `왜:` 한 줄** — 제목 아래 본문에 `왜: <작업한 이유>`를 쓴다. 노트북에서 main에 커밋하면 `.git/hooks/post-commit`(저장소에는 없음)이 90초 뒤 대시보드(LEE0011) 중앙관제 개발 창에 작업을 자동으로 남기고, 이 줄이 "작업 이유"가 된다. **서버 PC 커밋은 아직 자동 기록되지 않는다**(LEE0011은 따로 결정 — 건드리지 않음). 바꾼 내용은 CHANGELOG 줄과 본문의 `- ` 줄에서 가져간다. 실패해도 커밋은 그대로이며 `.git/dev-work-hook.log`에 남는다. 이미 커밋한 것을 amend·rebase하면 기록이 겹칠 수 있으니 되도록 새 커밋으로 고친다.
 
 ---
 
@@ -42,9 +42,9 @@
 | 항목 | 내용 |
 |------|------|
 | 프로젝트 | StockView — Finviz 스타일 미국·국내 주식 분석 웹앱 (개인용, 로컬 전용) |
-| 실행 | WSL Ubuntu `/root/stockview`에서 `.venv/bin/python app.py` → http://127.0.0.1:5001 (터미널 창을 띄워두는 방식). **herdr를 켜면 자동 실행**(`scripts/herdr_autostart.sh`, `~/.bashrc`에서 부팅당 한 번 — 홈서버 감시 창도 함께). Windows 셸에서는 `wsl -d Ubuntu -u root -- bash -lc 'cd /root/stockview && .venv/bin/python app.py'` — Windows의 `python`(3.14/3.15)으로 띄우지 않는다<br>**실사용 서버(11-18~):** 집 Proxmox CT `stockview`에서 systemd 24시간 실행, 접속은 Tailscale `https://stockview.<tailnet>.ts.net`. 코드 반영·운영은 `docs/decisions/006-home-server-tailscale.md` (푸시 승인 후에만 반영) |
+| 실행 | **작업 기준은 서버 PC(집 Proxmox CT `dev`, 11-30~)** — 저장소 `~/stockview`, 5001은 `stockview.service`(재시작 `sudo systemctl restart stockview`, 로그 `journalctl -u stockview`). 노트북·휴대폰은 붙는 화면일 뿐(wmux `dev` 프리셋 = `svdev`, Claude 앱 Remote Control). **실사용 서버:** 집 Proxmox CT `stockview` — `ssh sv-home version\|status\|deploy\|deploy-norestart\|logs N`(푸시 승인 후에만 반영), 개발 서버와 데이터가 따로다. 접속·권한은 `docs/decisions/006`·`010`·`011`<br>노트북에서 옛 방식으로 띄울 때만 WSL `/root/stockview`(`wsl -d Ubuntu -u root`) — Windows의 `python`은 쓰지 않는다 |
 | 스택 | Flask + flask-socketio + APScheduler / Vanilla JS + D3.js + Lightweight Charts |
-| 환경 | **Python 3.12.3** (WSL Ubuntu `.venv` 가상환경). numpy·pandas·yfinance 미설치 — 예전 3.15 알파 시절부터 `requests`로 직접 호출하는 구조를 유지 |
+| 환경 | **Python 3.12.3** (Ubuntu 24.04 `.venv` 가상환경). numpy·pandas·yfinance 미설치 — 예전 3.15 알파 시절부터 `requests`로 직접 호출하는 구조를 유지 |
 | 규모 | 9탭 (Home·Screener·Heatmap·Chart·News·Brief·Watchlist·Portfolio·Earnings), US 5,000 · KR 4,318종목(주식·ETF·ETN) |
 | 저장소 | GitHub **공개(public)** — 키·개인정보를 코드·문서에 쓰지 않는다 |
 

@@ -96,7 +96,7 @@ start "$(pane '📜 집서버 로그' "$HW")" "python3 scripts/home_view.py logs
 # 켜져 있는 Claude는 부팅 직후(10분 안)에만 끈다 — 손으로 돌리면 대화 중인 Claude를 끌 수 있어서(11-30 실제로 겪음)
 RUN=1
 if pgrep -u "$(id -u)" -x claude >/dev/null; then
-  if awk "{exit !(\$1<600)}" /proc/uptime; then
+  if [ -z "$CLAUDECODE" ] && awk "{exit !(\$1<600)}" /proc/uptime; then   # Claude가 직접 부른 것이면 끄지 않음(자기 자신을 끄게 됨)
     pkill -u "$(id -u)" -x claude
     for _ in $(seq 1 15); do pgrep -u "$(id -u)" -x claude >/dev/null || break; sleep 1; done
     if pgrep -u "$(id -u)" -x claude >/dev/null; then RUN=0; log "⚠️ 되살아난 Claude가 안 꺼져서 건드리지 않음"; else log "🤖 herdr가 되살린 Claude를 끔 (원격 연결이 안 살아나서)"; fi

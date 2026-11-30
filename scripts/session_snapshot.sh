@@ -2,7 +2,7 @@
 # 세션 상태 스냅숏 (11-24) — Claude 대화가 리셋(자동 요약·/clear)돼도 진행 상황을 놓치지 않게.
 #   PreCompact 훅:   bash scripts/session_snapshot.sh --save    → logs/session-snapshot.md 에만 저장
 #   SessionStart 훅: bash scripts/session_snapshot.sh --inject  → 저장 + 같은 내용을 출력(새 대화에 자동으로 들어감)
-# 내용: 푸시 안 한 커밋·커밋 안 한 변경·작업 PC 5001·집 서버 코드 버전·ROADMAP 진행 중 + 인수인계 노트(logs/session-handoff.md,
+# 내용: 푸시 안 한 커밋·커밋 안 한 변경·이 컴퓨터 5001·집 서버 코드 버전·ROADMAP 진행 중 + 인수인계 노트(logs/session-handoff.md,
 # wrap-up 스킬이 씀). 읽기만 하고 아무것도 바꾸지 않는다. 결과는 git 제외 폴더 logs/ (서버 주소 등이 들어갈 수 있음).
 cd "$(dirname "$0")/.." || exit 0
 mkdir -p logs
@@ -27,7 +27,8 @@ MODE="${1:---save}"
     echo "- 커밋 안 한 변경: 없음 (data/pe_eps_cache.json 은 따로 관리)"
   fi
   code="$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:5001/)"
-  echo "- 작업 PC 5001: $([ "$code" = 200 ] && echo '켜짐' || echo "꺼짐 (응답 $code) — herdr 자동 실행 또는 scripts/herdr_autostart.sh --force")"
+  if systemctl cat stockview >/dev/null 2>&1; then fix="sudo systemctl restart stockview"; else fix="herdr 자동 실행 또는 scripts/herdr_autostart.sh --force"; fi
+  echo "- 이 컴퓨터($(hostname)) 5001: $([ "$code" = 200 ] && echo '켜짐' || echo "꺼짐 (응답 $code) — $fix")"
   # 집 서버 코드 버전 — 내부망 주소가 안 되면 Tailscale 이름으로 (주소는 git 제외 api/ 파일에서만 읽음)
   main="$(git rev-parse --short origin/main 2>/dev/null)"
   home=""
