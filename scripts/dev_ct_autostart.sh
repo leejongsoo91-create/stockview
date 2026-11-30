@@ -62,7 +62,8 @@ ensure() {  # $1=창 이름 $2=탭 이름 $3=나눌 방향 → pane_id (있으�
 idle() {  # 셸만 떠 있는 창인가 — 프로그램이 도는 창에는 명령을 넣지 않는다 (11-30 켜진 Claude에 글자로 들어간 일)
   [ -n "$1" ] && herdr pane process-info --pane "$1" 2>/dev/null | json "i=d['result']['process_info'];f=i['foreground_processes'];sys.exit(0 if f and all(x['pid']==i['shell_pid'] and x['name'] in ('bash','sh') for x in f) else 1)" 2>/dev/null
 }
-start() {  # $1=창 $2=명령 $3=기록 — 쉬는 창에서만
+start() {  # $1=창 $2=명령 $3=기록 $4=기다릴 초(기본 0) — 쉬는 창에서만
+  local i; for i in $(seq 1 "${4:-0}"); do idle "$1" && break; sleep 1; done   # 끈 직후 셸로 돌아오는 시간
   if idle "$1"; then herdr pane run "$1" "$2" >/dev/null && log "$3"; else log "건너뜀(이미 도는 중이거나 창 없음): $3"; fi
 }
 
@@ -108,9 +109,9 @@ fi
 PROJ="$HOME/.claude/projects/$(echo "$DIR" | sed 's#[^A-Za-z0-9]#-#g')"
 MAIN="$(ls -t "$PROJ"/*.jsonl 2>/dev/null | grep -vF "${QAID:-없음}" | head -1)"; MAIN="$(basename "${MAIN:-}" .jsonl)"
 [ $RUN = 1 ] && start "$C" "cd $DIR && (claude ${MAIN:+--resume $MAIN} --remote-control \"$RC_NAME\" || [ \$? -gt 128 ] || claude --remote-control \"$RC_NAME\")" \
-  "🤖 Claude 시작 — 직전 대화(${MAIN:-새 대화}) 이어서, Remote Control: $RC_NAME"
+  "🤖 Claude 시작 — 직전 대화(${MAIN:-새 대화}) 이어서, Remote Control: $RC_NAME" 20
 
 if [ -n "$Q" ] && ! pgrep -u "$(id -u)" -f -- "$QAID" >/dev/null; then
   if [ -f "$PROJ/$QAID.jsonl" ]; then QC="STOCKVIEW_PANE=QA claude --resume $QAID --remote-control 'StockView QA'"; else QC="QA_SESSION=$QAID bash scripts/qa_agent.sh"; fi
-  start "$Q" "cd $DIR && $QC" "🔍 QA 시작 ($QAID)"
+  start "$Q" "cd $DIR && $QC" "🔍 QA 시작 ($QAID)" 20
 fi
