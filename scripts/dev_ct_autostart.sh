@@ -13,13 +13,38 @@
 cd "$(dirname "$0")/.." || exit 1
 DIR="$PWD"
 mkdir -p logs
-LOG="$DIR/logs/dev_ct_autostart.log"
+LOG="${SV_AUTOSTART_LOG:-$DIR/logs/dev_ct_autostart.log}"   # SV_LAYOUT_ONLY=1 이면 창만 맞추고 끝 (분리된 herdr에서 시험할 때)
 log() { echo "$(date '+%m-%d %H:%M:%S') $*" >>"$LOG"; }
 export HERDR_SOCKET_PATH="${HERDR_SOCKET_PATH:-$HOME/.config/herdr/herdr.sock}"
 export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
 RC_NAME="StockView 개발"
 
+# 창 이름들 — 배치 (11-30 사용자 확정). 🔍 QA는 logs/qa_session_id가 있을 때만
+QAID="$(cat logs/qa_session_id 2>/dev/null)"
+WANT=('🤖 Claude' '🔧 명령 — 개발 CT 입력' '🖥 개발 서버 기록' '📋 집서버 오류' '📊 집서버감시' '📜 집서버 로그')
+[ -n "$QAID" ] && WANT+=('🔍 QA')
+
+# herdr가 꺼질 때 창이 먼저 닫히면 줄어든 배치가 저장된다 (12-02 01:32 재부팅: 7개 중 4개만 복원, 분리된 herdr로 재현)
+#   → 켜기 전에 저장된 배치를 보고, 창이 빠졌으면 다 있는 가장 최근 사본(session-snapshots)으로 되돌린다. 원본은 session.json.short로 남김
+restore_layout() {
+  python3 - "${XDG_CONFIG_HOME:-$HOME/.config}/herdr" "${WANT[@]}" <<'PY'
+import glob,json,os,shutil,sys
+d,want=sys.argv[1],set(sys.argv[2:])
+def miss(f):
+    try: return want-{p.get('label') for w in json.load(open(f))['workspaces'] for t in w['tabs'] for p in t['panes'].values()}
+    except Exception: return want
+cur=os.path.join(d,'session.json')
+if not os.path.exists(cur) or not miss(cur): sys.exit(0)
+for f in sorted(glob.glob(os.path.join(d,'session-snapshots','*.json')),key=os.path.getmtime,reverse=True):
+    if not miss(f):
+        lost=' / '.join(sorted(miss(cur)))
+        shutil.copy2(cur,cur+'.short'); shutil.copy2(f,cur+'.new'); os.replace(cur+'.new',cur)
+        print('저장된 배치에 빠진 창이 있어('+lost+') 사본으로 되돌림: '+os.path.basename(f)); break
+else: print('저장된 배치에 빠진 창이 있지만 다 있는 사본이 없음 — 켠 뒤 만듦')
+PY
+}
 if ! herdr workspace list >/dev/null 2>&1; then
+  M="$(restore_layout 2>&1)"; [ -n "$M" ] && log "$M"
   (cd "$DIR" && setsid env -u KEEP_NAME herdr server >/dev/null 2>&1 &) && log "herdr 서버 띄움"
 fi
 for _ in $(seq 1 30); do herdr workspace list >/dev/null 2>&1 && break; sleep 2; done   # 서버가 응답할 때까지
@@ -37,6 +62,8 @@ WS="$(herdr workspace list | json "print(next((w['workspace_id'] for w in d['res
 if [ -z "$WS" ]; then
   R="$(herdr workspace create --label stockview --cwd "$DIR")"
   WS="$(echo "$R" | json "print(d['result']['workspace']['workspace_id'])")"
+  P="$(echo "$R" | json "print(d['result']['root_pane']['pane_id'])")"
+  herdr pane rename "$P" "🤖 Claude" >/dev/null; herdr tab rename "$(echo "$R" | json "print(d['result']['root_pane']['tab_id'])")" 메인 >/dev/null
   log "작업 공간 stockview 새로 만듦 ($WS)"
 fi
 pane() {  # $1=창 이름 $2=공간(기본 stockview) → pane_id
@@ -68,31 +95,37 @@ start() {  # $1=창 $2=명령 $3=기록 $4=기다릴 초(기본 0) — 쉬는 �
 }
 
 # 배치 (11-30 사용자 확정): 메인(🤖) / QA(🔍 · 🔧) / 서버(🖥 · 📋) + 홈서버 공간(📊 · 📜)
-C="$(pane '🤖 Claude')"
-if [ -z "$C" ]; then   # 이름 붙은 창이 없으면 첫 창을 Claude 창으로
-  C="$(herdr pane list --workspace "$WS" | json "print(d['result']['panes'][0]['pane_id'])")"
-  herdr pane rename "$C" "🤖 Claude" >/dev/null
-fi
-QAID="$(cat logs/qa_session_id 2>/dev/null)"
+# 이름 붙은 메인 창이 없으면 '메인' 탭에 새로 만든다 — 첫 창을 메인으로 삼지 않는다 (12-02 QA 창이 메인이 된 일)
+C="$(ensure '🤖 Claude' 메인 right)"
 Q=""; [ -n "$QAID" ] && Q="$(ensure '🔍 QA' '🔍 QA (StockView QA)' right)"   # logs/qa_session_id가 있을 때만
 ensure '🔧 명령 — 개발 CT 입력' '🔍 QA (StockView QA)' right >/dev/null
 S="$(ensure '🖥 개발 서버 기록' '🖥 서버 기록·집서버 오류' down)"
 E="$(ensure '📋 집서버 오류' '🖥 서버 기록·집서버 오류' down)"
 
-start "$S" "journalctl -fu stockview -o short-iso --no-hostname -n 30" "🖥 서버 기록 시작"
-start "$E" "python3 scripts/home_view.py errors" "📋 집서버 오류 시작"
+run() { [ -n "$SV_LAYOUT_ONLY" ] || start "$@"; }
+run "$S" "journalctl -fu stockview -o short-iso --no-hostname -n 30" "🖥 서버 기록 시작"
+run "$E" "python3 scripts/home_view.py errors" "📋 집서버 오류 시작"
 
 HW="$(herdr workspace list | json "print(next((w['workspace_id'] for w in d['result']['workspaces'] if w.get('label')=='홈서버'),''))")"
 if [ -z "$HW" ]; then
   R="$(herdr workspace create --label 홈서버 --cwd "$DIR" --no-focus)"
   HW="$(echo "$R" | json "print(d['result']['workspace']['workspace_id'])")"
-  H1="$(echo "$R" | json "print(d['result']['root_pane']['pane_id'])")"
-  H2="$(herdr pane split --pane "$H1" --direction right --cwd "$DIR" --no-focus | json "print(d['result']['pane']['pane_id'])")"
-  herdr pane rename "$H1" "📊 집서버감시" >/dev/null; herdr pane rename "$H2" "📜 집서버 로그" >/dev/null
+  herdr pane rename "$(echo "$R" | json "print(d['result']['root_pane']['pane_id'])")" "📊 집서버감시" >/dev/null
   log "작업 공간 홈서버 새로 만듦 ($HW)"
 fi
-start "$(pane '📊 집서버감시' "$HW")" "python3 scripts/home_view.py status" "📊 집서버감시 시작"
-start "$(pane '📜 집서버 로그' "$HW")" "python3 scripts/home_view.py logs" "📜 집서버 로그 시작"
+for L in '📊 집서버감시' '📜 집서버 로그'; do   # 둘 중 하나만 없어도 남은 창 옆에 만든다
+  [ -n "$(pane "$L" "$HW")" ] && continue
+  B="$(herdr pane list --workspace "$HW" | json "print(d['result']['panes'][0]['pane_id'])")"
+  N="$(herdr pane split --pane "$B" --direction right --cwd "$DIR" --no-focus | json "print(d['result']['pane']['pane_id'])")"
+  [ -n "$N" ] && herdr pane rename "$N" "$L" >/dev/null && log "창 만듦: $L ($N, 홈서버)"
+done
+# 창 검사 — 빠진 것이 있으면 기록에 ⚠️
+HAVE="$(herdr pane list | json "print('\n'.join(p.get('label') or '' for p in d['result']['panes']))")"; MISS=""
+for L in "${WANT[@]}"; do [ "$(grep -cxF -- "$L" <<<"$HAVE")" = 1 ] || MISS="$MISS [$L]"; done
+if [ -z "$MISS" ]; then log "✅ 창 검사 ${#WANT[@]}/${#WANT[@]}"; else log "⚠️ 창 검사 — 없거나 겹침:$MISS"; fi
+run "$(pane '📊 집서버감시' "$HW")" "python3 scripts/home_view.py status" "📊 집서버감시 시작"
+run "$(pane '📜 집서버 로그' "$HW")" "python3 scripts/home_view.py logs" "📜 집서버 로그 시작"
+[ -n "$SV_LAYOUT_ONLY" ] && exit 0
 
 # Claude는 keep_claude.sh(dtach)로 창과 떼어 실행한다 — 공간을 닫아도 계속 돌고, 다시 돌리면 그 화면에 붙는다 (12-01)
 on() { # $1=명령줄에 든 글자 → 그 Claude가 도는가 (붙는 화면인 dtach와 셸은 빼고)
