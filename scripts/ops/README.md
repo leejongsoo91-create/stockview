@@ -26,3 +26,15 @@
 
 ⚠️ `sv-read`·`sv-gate`의 실제 내용은 개발 CT에서 볼 수 없어 4번·3번 줄은 **그 파일의 모양에 맞게** 넣어야 한다.
 되돌리기: `.prev` 파일을 제자리로.
+
+## 백업 결과를 점검 기록에 남기기 (12-02) — 감시 CT에 한 번 설치
+`backup_home.py pull`이 결과를 `/var/lib/sv-check/results.jsonl`에 한 줄 덧붙인다. 개발 서버 '불러오기'(`server_check.py --report`)는 예정 시각에 기록이 없으면 ❌ 기록 끊김으로 알린다(감시 CT·타이머가 멈춘 것까지). `update-check`는 점검 파일만 바꾸므로 백업 도구는 사용자가 넣는다.
+
+Proxmox 웹 화면 → CT monitor → 콘솔(root):
+1. `C=<커밋 해시>` — 개발 CT에서 `git rev-parse origin/main`
+2. `curl -fsS -o /root/backup_home.new https://raw.githubusercontent.com/leejongsoo91-create/stockview/$C/scripts/backup_home.py && python3 -I -c 'import ast;ast.parse(open("/root/backup_home.new",encoding="utf-8").read())' && echo 문법OK`
+3. `cp -p /opt/sv-backup/backup_home.py /opt/sv-backup/backup_home.py.prev && cat /root/backup_home.new > /opt/sv-backup/backup_home.py`
+4. 실제로 한 번 받기: `systemctl start sv-backup-pull; tail -n 1 /var/lib/sv-check/results.jsonl` → `"mode": "backup", "status": "ok"`가 나와야 한다. 안 나오면 `journalctl -u sv-backup-pull -n 20`에 '점검 기록에 못 남김'이 있는지 본다(서비스가 그 폴더 쓰기를 막는 경우)
+5. 실패 알림이 휴대폰에 오는지(실제 백업·기록은 안 건드림): `SV_BACKUP_SSH=x@127.0.0.1 SV_BACKUP_DIR=/tmp/svtest SV_CHECK_LOG=/tmp/none python3 /opt/sv-backup/backup_home.py pull --telegram`
+6. 가장 최근 실제 묶음 검사(줄 수만 나옴): `python3 /opt/sv-backup/backup_home.py verify "$(ls -t /var/lib/sv-backup/stockview-*.tar.gz | head -1)"` → 개발 CT의 `ssh sv-home data-check` 줄 수와 비교
+되돌리기: `cat /opt/sv-backup/backup_home.py.prev > /opt/sv-backup/backup_home.py`

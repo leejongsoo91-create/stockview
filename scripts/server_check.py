@@ -43,6 +43,11 @@ PCT_TOL = 0.06      # 등락률 비교 허용 오차(%p) — 반올림
 PRICE_TOL = 0.02    # 서버 가격 vs 네이버 원본 허용 차이(2%) — 시간외는 서버가 2분마다 받아 몇 분 늦을 수 있음
 MODES = {"kr-pre": "🇰🇷 국내 프리", "kr-close": "🇰🇷 국내 장 마감", "us-pre": "🇺🇸 미국 프리", "us-after": "🇺🇸 미국 장 마감"}
 
+LABELS = {**MODES, "backup": "💾 데이터 백업"}   # 기록에 나오는 이름 — backup은 감시 CT의 backup_home.py pull이 남긴다 (12-02)
+# 예정 시각 (시간대, 시, 분, 평일만, 늦어도 되는 분) — report()가 기록이 끊겼는지(감시 CT·타이머가 멈췄는지) 본다
+SCHED = {"kr-pre": (KST, 8, 25, True, 30), "kr-close": (KST, 16, 40, True, 30),
+         "us-pre": (NY, 4, 40, True, 30), "us-after": (NY, 16, 40, True, 30), "backup": (KST, 5, 40, False, 60)}
+
 
 def get_json(url: str, timeout: int = 30):
     req = urllib.request.Request(url, headers=UA)
@@ -360,6 +365,23 @@ def run(mode: str, send: bool) -> int:
     return 0 if status in ("ok", "holiday") else 1
 
 
+def missing(recs: list, now: datetime) -> list[str]:
+    """가장 최근 예정 시각에 기록이 없는 점검. 백업은 기록이 한 번도 없으면 새 도구 설치 전으로 보고 따로 안내한다."""
+    out = []
+    for mode, (tz, h, m, weekday, grace) in SCHED.items():
+        ts = [datetime.fromisoformat(x["ts"]) for x in recs if x.get("mode") == mode]
+        if mode == "backup" and not ts:
+            out.append("ℹ️ 데이터 백업: 기록이 아직 없음 — 감시 CT에 새 backup_home.py를 넣은 뒤부터 확인됨 (scripts/ops/README.md)")
+            continue
+        d = now.astimezone(tz).replace(hour=h, minute=m, second=0, microsecond=0)
+        while d + timedelta(minutes=grace) > now or (weekday and d.weekday() >= 5):
+            d -= timedelta(days=1)
+        if not any(t >= d - timedelta(minutes=5) for t in ts):
+            last = max(ts).astimezone(KST).strftime("%m-%d %H:%M") if ts else "없음"
+            out.append(f"❌ {LABELS[mode]}: {d.astimezone(KST):%m-%d %H:%M} 예정인데 기록 없음 (마지막 {last}) — 감시 CT나 타이머가 멈췄을 수 있음")
+    return out
+
+
 def report(show_all: bool) -> int:
     """작업 PC: monitor CT 기록을 SSH로 읽어 지난번 이후 결과를 마크다운 표로 (불러오기용)."""
     f = ROOT / "api" / "monitor-ssh.txt"
@@ -384,7 +406,7 @@ def report(show_all: bool) -> int:
         icon = {"ok": "✅", "holiday": "💤 휴장", "fail": "❌", "error": "❌ 실행 오류"}
         print(f"### 자동 점검 결과 ({since}, {len(new)}건)\n| 시각 | 점검 | 결과 | 내용 |\n|---|---|---|---|")
         for x in new:
-            print(f"| {x['ts'][5:16].replace('T', ' ')} | {MODES.get(x['mode'], x['mode'])} | {icon.get(x['status'], x['status'])} "
+            print(f"| {x['ts'][5:16].replace('T', ' ')} | {LABELS.get(x['mode'], x['mode'])} | {icon.get(x['status'], x['status'])} "
                   f"| {x['summary'].replace('|', '/')} |")
         bad = [x for x in new if x["status"] in ("fail", "error")]
         if bad:
@@ -392,7 +414,10 @@ def report(show_all: bool) -> int:
             for x in bad:
                 for i in x["items"]:
                     if not i["ok"]:
-                        print(f"- {x['ts'][5:16].replace('T', ' ')} {MODES.get(x['mode'])} · {i['name']}: {i['detail']}")
+                        print(f"- {x['ts'][5:16].replace('T', ' ')} {LABELS.get(x['mode'], x['mode'])} · {i['name']}: {i['detail']}")
+    late = missing(recs, datetime.now(KST))
+    if late:
+        print("\n**기록 끊김 확인**\n" + "\n".join(f"- {t}" for t in late))
     if recs and not show_all:
         seen_f.parent.mkdir(exist_ok=True)
         seen_f.write_text(recs[-1]["ts"])

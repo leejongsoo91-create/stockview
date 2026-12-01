@@ -46,6 +46,7 @@
 - 집 서버 `sv-backup-make.timer` 매일 05:20 → `/usr/local/sbin/sv-backup.py make`(저장소 `scripts/backup_home.py` 복사본 — 고치면 다시 복사) → `/var/backups/stockview/`(최근 3개, root:svbackup 640)
 - 감시 CT `sv-backup-pull.timer` 매일 05:40 → `/opt/sv-backup/backup_home.py pull --telegram` → `/var/lib/sv-backup/stockview-YYYYMMDD.tar.gz`(14일), 기록 `pull.log`. 설정 `/etc/sv-backup/env`(권한 600, 집 서버 주소)
 - 감시 CT 키(`/etc/sv-backup/id_ed25519`)는 집 서버 `svbackup` 계정에 `restrict,command="… send"`로만 등록 — 최신 묶음을 보내는 것 말고는 아무것도 못 한다
+- 12-02부터 받기 결과를 점검 기록(`/var/lib/sv-check/results.jsonl`, mode backup)에도 남김 → '불러오기'가 예정 시각에 기록이 없으면 ❌(감시 CT가 멈춘 것까지). 감시 CT 설치는 `scripts/ops/README.md`
 - 되살리기: 감시 CT에서 `python3 /opt/sv-backup/backup_home.py verify <묶음>`으로 확인 → 묶음을 풀어 `data/`의 해당 파일을 서비스 멈춘 뒤 덮어쓴다(사용자 확인 후)
 - Proxmox 예약 백업(CT 통째)은 별도 — 같은 디스크라 디스크 고장 대비는 감시 CT 사본도 같은 본체라는 한계가 있음(외장 디스크·NAS 생기면 옮김)
 

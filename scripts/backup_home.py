@@ -17,6 +17,7 @@ API 키(api/)는 넣지 않는다 — 작업 PC에 원본이 있고, 키를 여�
   python3 /opt/sv-backup/backup_home.py pull --telegram         # 감시 CT 타이머
 환경 변수 (감시 CT: /etc/sv-backup/env, 권한 600 — 주소를 저장소에 쓰지 않는다):
   SV_BACKUP_SSH   집 서버 백업 계정 (예: svbackup@<집 서버 IP>)     SV_BACKUP_KEY  SSH 키 (기본 /etc/sv-backup/id_ed25519)
+  SV_CHECK_LOG    점검 기록 (기본 /var/lib/sv-check/results.jsonl — 결과를 한 줄 덧붙임, 12-02)
   SV_BACKUP_DIR   받은 묶음 위치 (기본 /var/lib/sv-backup)          SV_BACKUP_KEEP 보관 일수 (기본 14)
 """
 import io
@@ -170,6 +171,22 @@ def telegram(text: str):
         print(f"텔레그램 실패: {e}", file=sys.stderr)
 
 
+def record(ok: bool, msg: str):
+    """결과를 자동 점검 기록에 한 줄 — 개발 서버 '불러오기'가 보고, 기록이 끊기면 감시 CT가 멈춘 것을 안다 (12-02).
+    파일을 새로 만들지 않는다 — sv-check 서비스(DynamicUser) 소유라 root가 만들면 점검이 못 쓴다."""
+    p = Path(os.environ.get("SV_CHECK_LOG") or "/var/lib/sv-check/results.jsonl")
+    msg = " ".join(msg.split())      # 줄바꿈이 있으면 보고 표가 깨짐
+    rec = {"ts": datetime.now(KST).isoformat(timespec="seconds"), "mode": "backup", "status": "ok" if ok else "fail",
+           "summary": ("받기·검사 정상 — " if ok else "") + msg[:300], "items": [{"name": "데이터 백업", "ok": ok, "detail": msg[:300]}]}
+    try:
+        if not p.is_file():
+            raise FileNotFoundError(p)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError as e:
+        print(f"점검 기록에 못 남김: {e}", file=sys.stderr)
+
+
 def pull(tg: bool) -> int:
     dest = Path(os.environ.get("SV_BACKUP_DIR") or "/var/lib/sv-backup")
     keep = int(os.environ.get("SV_BACKUP_KEEP") or 14)
@@ -204,6 +221,7 @@ def pull(tg: bool) -> int:
     print(line)
     with open(dest / "pull.log", "a", encoding="utf-8") as f:
         f.write(line + "\n")
+    record(ok, msg)
     if tg and not ok:
         telegram(line)
     return 0 if ok else 1
