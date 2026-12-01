@@ -22,4 +22,8 @@ if ! alive "$NAME"; then
   KEEP_NAME="$NAME" dtach -n "$RUN/$NAME.sock" -E -r ctrl_l bash -c "$CMD" || exit 1
   for _ in 1 2 3 4 5; do alive "$NAME" && break; sleep 0.2; done
 fi
+# Ctrl+Z를 눌러도 화면이 멈추지 않게 (12-02 — 멈춘 메인 뒤에서 claude가 새로 켜져 대화가 둘이 된 일)
+#   dtach의 -z는 Ctrl+Z를 Claude에게 넘겨 Claude가 멈출 수 있어 안 씀. TSTP를 무시하면 Claude에 닿지 않고 화면만 다시 그린다
+#   붙는 쪽에만 건다 (위에서 켠 Claude는 그대로)
+trap '' TSTP
 exec "$LINK" -a "$RUN/$NAME.sock" -E -r ctrl_l
