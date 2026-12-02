@@ -1545,9 +1545,9 @@ function _bindResizeObserver() {
   const resizeObs = new ResizeObserver(entries => {
     for (const entry of entries) {
       const w = entry.contentRect.width;
-      if (_rsiChart)  _rsiChart.resize(w, 105);
-      if (_macdChart) _macdChart.resize(w, 105);
-      if (_stoChart)  _stoChart.resize(w, 105);
+      if (_rsiChart)  _rsiChart.resize(w, _panelH());
+      if (_macdChart) _macdChart.resize(w, _panelH());
+      if (_stoChart)  _stoChart.resize(w, _panelH());
       // 메인 차트 높이는 _resizeChartPanels()가 관리
       _resizeChartPanels();
       _resizeDrawCanvas();
@@ -2749,6 +2749,7 @@ function _renderSignalCard() {
       ${multi ? `<div class="sigb-dots">${dots}</div>` : ''}
       ${rows.map(r => `<div><b>${r.label}</b> ${r.detail} · ${r.score > 0 ? '<span class="up">매수 쪽</span>' : r.score < 0 ? '<span class="down">매도 쪽</span>' : '중립'}</div>`).join('')}
       <div><b>캔들</b> ${candleBlocked ? '<b class="warn">⚡ 약세 캔들 없어 매도 차단</b>' : patName} <small>(참고)</small></div>
+      ${maTxt ? `<div class="sigb-ma-m"><b>60일선</b> ${maTxt}</div>` : ''}
       <div><b>주봉 MA13</b> ${wLabel}</div>
       <div><b>BB %B</b> ${pbLabel}</div>
       <div><b>가격선</b> ${lineTxt}</div>
@@ -3061,18 +3062,33 @@ function _bindSidebarTabs() {
   window.addEventListener('resize', sync);
 }
 
+// 휴대폰(폭 600 이하): 보조 창을 낮추고 가격 차트는 화면 높이의 45% 이상 (12-03 — 점수 상자·버튼에 가려 캔들이 안 보였음)
+function _isPhone() { return window.innerWidth <= 600; }
+function _panelH() { return _isPhone() ? 80 : 105; }
+// 화면 아래를 덮는 막대(휴대폰 탭 막대·모의투자 매수/매도 막대) 높이
+function _bottomCover() {
+  let top = window.innerHeight;
+  for (const id of ['main-nav', 'pp-mbar']) {
+    const el = document.getElementById(id);
+    if (!el || el.hidden || !el.offsetParent && getComputedStyle(el).position !== 'fixed') continue;
+    const r = el.getBoundingClientRect();
+    if (r.height && r.top > window.innerHeight / 2) top = Math.min(top, r.top);
+  }
+  return window.innerHeight - top;
+}
+
 // 서브 패널 수에 따라 메인 차트 높이 동적 조절 (뷰포트 기반)
 function _resizeChartPanels() {
-  const PANEL_H   = 105;
+  const PANEL_H   = _panelH();
   const PANEL_GAP = 2;
   const el      = document.getElementById('lw-chart');
   if (_chartGridN > 1) { _resizeChartGrid(); return; }
   const count   = (_activeInds.has('rsi') ? 1 : 0) + (_activeInds.has('macd') ? 1 : 0) + (_activeInds.has('sto') ? 1 : 0);
   const topY    = el.getBoundingClientRect().top || 280;
-  const TOTAL_H = Math.max(window.innerHeight - topY - 24, 300);
+  const TOTAL_H = Math.max(window.innerHeight - topY - 24 - _bottomCover(), 300);
   const kf      = document.getElementById('kr-flow');                     // 📊 수급 창이 보이면 그만큼 메인 차트를 줄여 한 화면에 (11-28)
   const kfH     = kf && !kf.hidden ? kf.offsetHeight + PANEL_GAP : 0;
-  const mainH   = Math.max(TOTAL_H - count * (PANEL_H + PANEL_GAP) - kfH, 200);
+  const mainH   = Math.max(TOTAL_H - count * (PANEL_H + PANEL_GAP) - kfH, _isPhone() ? Math.round(window.innerHeight * 0.45) : 200);
   const w       = el.clientWidth || 900;
   if (_lwChart) _lwChart.resize(w, mainH);
 }
@@ -3096,7 +3112,7 @@ function _createRSIChart() {
   const container = document.getElementById('rsi-chart');
   _rsiChart = LightweightCharts.createChart(container, {
     width:  container.clientWidth || 900,
-    height: 105,
+    height: _panelH(),
     layout: { background: { type: 'solid', color: '#161b22' }, textColor: '#8b949e', fontSize: 11 },
     grid:   { vertLines: { color: '#1e2530' }, horzLines: { color: '#1e2530' } },
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
@@ -3116,7 +3132,7 @@ function _createMACDChart() {
   const container = document.getElementById('macd-chart');
   _macdChart = LightweightCharts.createChart(container, {
     width:  container.clientWidth || 900,
-    height: 105,
+    height: _panelH(),
     layout: { background: { type: 'solid', color: '#161b22' }, textColor: '#8b949e', fontSize: 11 },
     grid:   { vertLines: { color: '#1e2530' }, horzLines: { color: '#1e2530' } },
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
@@ -3142,7 +3158,7 @@ function _createSTOChart() {
   const container = document.getElementById('sto-chart');
   _stoChart = LightweightCharts.createChart(container, {
     width:  container.clientWidth || 900,
-    height: 105,
+    height: _panelH(),
     layout: { background: { type: 'solid', color: '#161b22' }, textColor: '#8b949e', fontSize: 11 },
     grid:   { vertLines: { color: '#1e2530' }, horzLines: { color: '#1e2530' } },
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
