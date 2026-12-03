@@ -420,6 +420,8 @@ _KR_QUOTE_FIELDS = ("price", "change", "change_pct", "volume", "value", "market_
                     "session", "session_open", "session_at")
 _kr_quotes_ts = 0.0     # 마지막 네이버 국내 시세 수신 시각
 _kr_yahoo_last = 0.0    # 마지막 Yahoo 국내 갱신 시작 시각
+_KR_TTL_OFF = 2400      # 장 밖 kr_stocks 유효 시간(초) — 5분마다 다시 올리므로 넉넉히
+_KR_TTL_ON = 420        # 장 시간 kr_stocks 유효 시간 — 5분 주기보다 길게(20:05 장이 끝나는 순간 1분 비던 틈, 12-03)
 
 
 def _apply_kr_quotes(rows: list) -> list:
@@ -434,6 +436,13 @@ def _apply_kr_quotes(rows: list) -> list:
             eps = s.get("eps") or 0
             if eps > 0:   # PER = 현재가 ÷ EPS (EPS가 앵커, .claude/rules/kr.md)
                 s["pe"] = round(s["price"] / eps, 1)
+        # 52주 최고·최저는 야후에서 하루 한 번 → 오늘 새로 넘어선 가격이면 현재가로 맞춤 (12-03: 30종목이 현재가 > 52주 최고,
+        # 네이버에 없는 ETN 11개는 야후 값끼리도 어긋남)
+        p = s.get("price") or 0
+        if p and (s.get("week52_high") or 0) and p > s["week52_high"]:
+            s = {**s, "week52_high": p}
+        if p and (s.get("week52_low") or 0) and p < s["week52_low"]:
+            s = {**s, "week52_low": p}
         out.append(s)
     return out
 
@@ -472,7 +481,7 @@ def refresh_kr_quotes(force: bool = False):
         _kr_quotes_ts = time.time()
         rows = cache.get("kr_stocks")
         if rows:
-            cache.set("kr_stocks", _apply_kr_quotes(rows), ttl=300)
+            cache.set("kr_stocks", _apply_kr_quotes(rows), ttl=_KR_TTL_ON if _kr_quote_window() else _KR_TTL_OFF)
             _emit_queue.put(("kr_stocks_update", {"count": len(rows)}))
     except Exception as e:
         log.error(f"refresh_kr_quotes 실패: {e}")
@@ -572,15 +581,25 @@ def _rt_loop():
             log.warning(f"실시간 시세 갱신 실패: {e}")
 
 
-def refresh_kr_stocks():
+def refresh_kr_stocks(force: bool = False):
     """국내주식 가격 갱신 (Yahoo Finance). kr_stocks.json 기반.
 
     시총 큰 종목부터 chunk 단위로 갱신하고 chunk마다 캐시에 즉시 반영한다.
     이전 주기에 갱신된 행(updated_at 있음)은 이어서 쓰므로, 다음 주기 도중에 파일의 옛 값으로 되돌아가지 않는다.
+
+    야후는 하루 한 번만 (12-03): 가격·등락·거래량·시총은 네이버(refresh_kr_quotes)가 1분마다 4,297종목을 덮어쓰고,
+    야후에서만 오는 것은 52주 최고·최저와 네이버 목록에 없는 21종목(리츠·ETN 등)뿐이라 30분마다 4,300건을 받을 이유가 없었음.
+    → 서버를 켤 때 · 평일 20:30(force) · 장 시간에 네이버가 3분 넘게 끊겼을 때(5분마다, 대신 쓰는 값)만 받는다.
+    나머지 5분 주기는 요청 없이 지금 값을 다시 올려 캐시를 신선하게 둔다(감시 Uptime Kuma가 거짓 알림을 내지 않게).
     """
     global _kr_yahoo_last
-    # 네이버 시세(1분)가 살아 있으면 Yahoo 3,900여 건 갱신은 30분에 한 번만 (52주 최고·최저 등 보조 값용)
-    if time.time() - _kr_quotes_ts < 180 and time.time() - _kr_yahoo_last < 1800:
+    window = _kr_quote_window()
+    ttl = _KR_TTL_ON if window else _KR_TTL_OFF
+    naver_down = window and time.time() - _kr_quotes_ts >= 180
+    if not (force or _kr_yahoo_last == 0 or naver_down):
+        rows = cache.get("kr_stocks")
+        if rows:
+            cache.set("kr_stocks", _apply_kr_quotes(rows), ttl=ttl)
         return
     _kr_yahoo_last = time.time()
     base = _load_kr_base()
@@ -592,11 +611,11 @@ def refresh_kr_stocks():
     base = _apply_kr_per(base)
 
     def _publish(rows):
-        cache.set("kr_stocks", _apply_kr_quotes(rows), ttl=300)
+        cache.set("kr_stocks", _apply_kr_quotes(rows), ttl=ttl)
 
     updated = df.fetch_kr_prices(base, on_progress=_publish)
     if updated:
-        cache.set("kr_stocks", _apply_kr_quotes(updated), ttl=300)
+        cache.set("kr_stocks", _apply_kr_quotes(updated), ttl=ttl)
         _emit_queue.put(("kr_stocks_update", {"count": len(updated)}))
         log.info(f"국내주식 가격 갱신: {len(updated)}개")
 
@@ -621,7 +640,7 @@ def refresh_kr_per(force: bool = False):
             json.dump({"updated_at": int(time.time()), "data": merged}, f)
         rows = cache.get("kr_stocks")
         if rows:
-            cache.set("kr_stocks", _apply_kr_per(rows), ttl=300)
+            cache.set("kr_stocks", _apply_kr_per(rows), ttl=_KR_TTL_ON if _kr_quote_window() else _KR_TTL_OFF)
         log.info(f"국내주식 PER/EPS 갱신: {len(new_data)}개")
     except Exception as e:
         log.error(f"refresh_kr_per 실패: {e}")
@@ -1711,7 +1730,9 @@ def _breadth_payload() -> dict:
 _scheduler = BackgroundScheduler(job_defaults={"coalesce": True, "misfire_grace_time": 60})
 _scheduler.add_job(refresh_stocks,          "interval", minutes=5,  id="stocks")
 _scheduler.add_job(refresh_us_quotes,       "interval", minutes=1,  id="us_quotes")   # 장중만 실제 수집 (네이버, 약 70요청)
-_scheduler.add_job(refresh_kr_stocks,       "interval", minutes=5,  id="kr_stocks")   # 네이버 시세가 살아 있으면 30분에 한 번만 실제 실행
+_scheduler.add_job(refresh_kr_stocks,       "interval", minutes=5,  id="kr_stocks")   # 야후는 네이버가 끊겼을 때만 — 평소엔 캐시만 다시 올림
+_scheduler.add_job(lambda: refresh_kr_stocks(force=True), "cron", day_of_week="mon-fri", hour=20, minute=30,
+                   id="kr_stocks_daily")   # 하루 한 번 야후: 52주 최고·최저, 네이버에 없는 종목 (12-03)
 _scheduler.add_job(refresh_kr_quotes,       "interval", minutes=1,  id="kr_quotes")   # 장중만 실제 수집 (네이버, 약 44요청)
 _scheduler.add_job(refresh_market_breadth,  "interval", minutes=1,  id="market_breadth")   # 정규장만 실제로 셈 (11-23)
 _scheduler.add_job(lambda: refresh_kr_quotes(force=True), "cron", day_of_week="mon-fri", hour=16, minute=5,
