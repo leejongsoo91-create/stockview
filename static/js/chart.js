@@ -318,6 +318,7 @@ function initChart() {
   _bindPeriodEvents();
   _bindIndicatorEvents();
   _bindCompareEvents();
+  _bindPhoneChartLayout();
   _bindAlertEvents();
   _bindResizeObserver();
   _bindChartZoomEvents();
@@ -2755,7 +2756,7 @@ function _renderSignalCard() {
       <div><b>가격선</b> ${lineTxt}</div>
     </div>`;
   card.hidden = false;
-  host.classList.add('has-sigb');
+  host.classList.toggle('has-sigb', card.parentElement === host);   // 휴대폰에선 카드로 옮겨져 차트 위 자리 계산 불필요
   host.style.setProperty('--sigb-h', card.offsetHeight + 'px');
   card.querySelector('.sigb-more').onclick = e => {
     e.stopPropagation();
@@ -3075,6 +3076,36 @@ function _bottomCover() {
     if (r.height && r.top > window.innerHeight / 2) top = Math.min(top, r.top);
   }
   return window.innerHeight - top;
+}
+
+// 📱 휴대폰 차트 (12-03): 아래 버튼 줄을 '⚙ 설정'으로 접고, 점수 상자·거래량 글자는 수급 아래 '📈 신호 · 거래량' 카드로.
+// PC(601px~)에서는 원래대로 차트 위에 둔다. 화면 폭이 바뀌면 다시 맞춘다.
+function _placeSigCard() {
+  const host = document.getElementById('lw-chart');
+  const card = document.getElementById('chart-sig-card');
+  const body = document.getElementById('chart-sig-card-body');
+  const badge = document.getElementById('chart-sig-badge');
+  if (!host || !card || !body || !badge || !_volLegendEl) return;
+  const dest = _isPhone() ? body : host;
+  if (badge.parentElement !== dest) { dest.appendChild(badge); dest.appendChild(_volLegendEl); }
+  host.classList.toggle('has-sigb', dest === host && !badge.hidden);
+  card.hidden = dest === host || (badge.hidden && _volLegendEl.hidden);
+}
+function _bindPhoneChartLayout() {
+  const bar = document.querySelector('.chart-toolbar');
+  const btn = document.getElementById('chart-tools-toggle');
+  btn?.addEventListener('click', () => {
+    const open = bar.classList.toggle('tools-open');
+    btn.setAttribute('aria-expanded', String(open));
+    btn.textContent = open ? '⚙ 설정 ▴' : '⚙ 설정 ▾';
+    _resizeChartPanels();
+  });
+  // 점수 상자·거래량 글자가 보이거나 숨을 때 카드도 같이
+  const mo = new MutationObserver(() => _placeSigCard());
+  [document.getElementById('chart-sig-badge'), _volLegendEl].forEach(el => el && mo.observe(el, { attributes: true, attributeFilter: ['hidden'] }));
+  let lastPhone = _isPhone();
+  window.addEventListener('resize', () => { if (_isPhone() !== lastPhone) { lastPhone = _isPhone(); _placeSigCard(); } });
+  _placeSigCard();
 }
 
 // 서브 패널 수에 따라 메인 차트 높이 동적 조절 (뷰포트 기반)

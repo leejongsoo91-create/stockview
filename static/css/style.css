@@ -2579,6 +2579,35 @@ main { padding: 20px calc(20px + var(--rail-w)) 20px 20px; max-width: calc(1600p
   .has-sigb .chart-vol-legend { top: calc(var(--sigb-h, 24px) + 10px); }
 }
 
+/* 📱 휴대폰 차트 (12-03): 버튼 줄은 '⚙ 설정'으로 접고, 점수 상자·거래량은 수급 아래 카드로 (chart.js _placeSigCard) */
+.chart-tools-toggle { display: none; }
+.chart-sig-card[hidden] { display: none; }
+@media (max-width: 600px) {
+  .chart-search-row { flex-wrap: wrap; }
+  .chart-toolbar:not(.tools-open) .chart-search-row { flex-wrap: nowrap; }
+  .chart-toolbar.tools-open #chart-cmp-toggle { order: 1; }   /* 펼치면 '비교'는 다음 줄로, '설정'은 제자리 */
+  .chart-mkt-btn, #chart-go-btn, .chart-tools-toggle { white-space: nowrap; flex-shrink: 0; }
+  .chart-mkt-btn { padding: 4px 8px; }
+  .chart-search-wrap { flex: 1 1 80px; min-width: 64px; }
+  #chart-input { width: 100%; min-width: 0; padding: 6px 8px; }
+  #chart-go-btn { padding: 6px 10px; }
+  .chart-tools-toggle {
+    display: inline-block; padding: 6px 8px; font-size: 12px; border-radius: 6px; cursor: pointer;
+    background: var(--bg-input); border: 1px solid var(--border); color: var(--text);
+  }
+  .chart-tools-toggle[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+  .chart-toolbar:not(.tools-open) > :not(.chart-search-row),
+  .chart-toolbar:not(.tools-open) #chart-cmp-toggle { display: none !important; }
+  .chart-sig-card { border-top: 1px solid var(--border); padding: 8px 10px; font-size: 12px; }
+  .csc-hd { margin-bottom: 6px; }
+  .chart-sig-card .sigb, .chart-sig-card .chart-vol-legend { position: static; max-width: none; }
+  .chart-sig-card .sigb-top { flex-wrap: wrap; white-space: normal; }
+  .chart-sig-card .sigb-top .sigb-dots { display: inline-flex; }
+  .chart-sig-card .sigb-detail { max-height: none; }
+  .chart-sig-card .chart-vol-legend { margin-top: 6px; flex-wrap: wrap; white-space: normal; font-size: 12px; }
+  .chart-sig-card .chart-vol-legend .cvl-date, .chart-sig-card .chart-vol-legend small { display: inline; }
+}
+
 /* 화살표 이유 풍선 */
 .sigtip {
   position: absolute; z-index: 8; pointer-events: none; min-width: 180px; max-width: 280px;

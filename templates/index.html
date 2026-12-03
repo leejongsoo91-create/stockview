@@ -434,6 +434,8 @@
           </div>
           <button id="chart-go-btn">조회</button>
           <button id="chart-cmp-toggle" class="chart-cmp-toggle">⇌ 비교</button>
+          <!-- 휴대폰: 아래 버튼 줄(봉·기간·지표·그리기·칸·비교)을 접고 펴기 (12-03) -->
+          <button type="button" id="chart-tools-toggle" class="chart-tools-toggle" aria-expanded="false" aria-label="차트 설정 펴기·접기">⚙ 설정 ▾</button>
         </div>
         <div class="chart-compare-row" id="chart-compare-row" style="display:none">
           <span class="quick-label">비교 종목:</span>
@@ -613,6 +615,11 @@
               <div id="kf-note" class="kf-note"></div>
               </div>
             </div>
+          </section>
+          <!-- 📈 신호 · 거래량 (12-03): 휴대폰에서만 — 차트 위 점수 상자·거래량 글자를 수급 아래로 옮겨 캔들만 보이게 (chart.js _placeSigCard) -->
+          <section id="chart-sig-card" class="chart-sig-card" hidden aria-label="신호와 거래량">
+            <div class="csc-hd"><b>📈 신호 · 거래량</b></div>
+            <div id="chart-sig-card-body" class="csc-body"></div>
           </section>
         </div>
         <!-- 💹 모의투자 모드 ON: 차트 옆 호가·주문 (11-26) -->
