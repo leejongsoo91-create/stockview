@@ -75,7 +75,7 @@ RSS_FEEDS = [
     {"url": "https://feeds.finance.yahoo.com/rss/2.0/headline?s=SPY&region=US&lang=en-US", "source": "Yahoo Finance"},
     {"url": "https://feeds.finance.yahoo.com/rss/2.0/headline?s=QQQ&region=US&lang=en-US", "source": "Yahoo Finance"},
     {"url": "https://www.cnbc.com/id/100003114/device/rss/rss.html",              "source": "CNBC"},
-    {"url": "https://feeds.marketwatch.com/marketwatch/topstories/",              "source": "MarketWatch"},
+    # 12-04 MarketWatch 제거 — 매일 약 30번 400 거절
     {"url": "https://seekingalpha.com/market_currents.xml",                       "source": "Seeking Alpha"},
     {"url": "https://www.fool.com/feeds/index.aspx",                              "source": "Motley Fool"},
     {"url": "https://rss.nytimes.com/services/xml/rss/nyt/Business.xml",          "source": "NYT Business"},
