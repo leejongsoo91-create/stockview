@@ -104,7 +104,7 @@
 | Brief·신호 | `/api/brief`, `/api/daily-signals`, `/api/volume-surges`, `/api/candle-patterns`, `/api/rsi-divergence`, `/api/52w-movers`, `/api/earnings-signals`, `/api/fear-greed`, `/api/voice-briefing`, `/api/voice-briefing/audio/<file>` |
 | 수급 | `/api/flow-stock/<ticker>`(미국), `/api/kr-flow/<code>`(국내 차트 아래 실시간 수급 창), `/api/kr-short/<code>`(국내, KIS 공매도·신용·투자자별, 6시간 캐시, 키 없는 서버는 집 서버 값) |
 | 조건검색 | `/api/cond-search`(프리셋·결과·준비 상태, 장 밖에 재시작했으면 `last_day`), `/api/cond-search/history?preset=&days=`(잡힌 기록·수익). 키움과 다를 수 있는 점: 과거 거래대금은 종가×거래량 근사, 일목 선행스팬은 25봉 전 계산값, 환기종목은 KIS `invt_caful_yn`으로 판정, 이자보상배율은 DART 영업이익 ÷ 현금흐름표 이자 지급, 재무 PER = 현재가 ÷ 최근 연간 EPS, 파라볼릭 SAR은 최근 140봉(5분봉은 3거래일)부터 계산 |
-| 모의투자 | `/api/paper/state`, `/api/paper/quote/<code>`, `/api/paper/rounds`, POST `/api/paper/order`(세션 생략 = 통합 주문 auto)·`cancel`·`reset`(헤더 `X-StockView: paper` 필수). quote에 `phase`(지금 장·끝나는 시각·안내). 소켓: 보내기 `paper_watch`, 받기 `paper_book`·`paper_tick`·`paper_fill`·`paper_acct`. 환경변수 `STOCKVIEW_KIS_WS=1`(웹소켓, 한 서버만), 시험용 `STOCKVIEW_PAPER_NOW`·`STOCKVIEW_PAPER_DB` |
+| 모의투자 | `/api/paper/state`, `/api/paper/quote/<code>`, `/api/paper/rounds`, POST `/api/paper/order`(세션 생략 = 통합 주문 auto)·`cancel`·`reset`(헤더 `X-StockView: paper` 필수). quote에 `phase`(지금 장·끝나는 시각·안내). 소켓: 보내기 `paper_watch`, 받기 `paper_book`·`paper_tick`·`paper_fill`·`paper_acct`. 환경변수 `STOCKVIEW_KIS_WS=1`(웹소켓, 한 서버만), 시험용 `STOCKVIEW_PAPER_NOW`·`STOCKVIEW_PAPER_DB`. 조회 서버의 체결 계산은 `kis.recent_trades`(최근 체결 목록)에서 새로 난 체결만(`_pp_feed_trades`, 12-04) |
 | 캘린더 | `/api/earnings`, `/api/economic-calendar` |
 | 운영 | `/api/cache/status`, `/api/kis-status`(KIS 연속 실패·마지막 성공 — 자동 점검용, 토큰·키 없음, 관리자만) |
 

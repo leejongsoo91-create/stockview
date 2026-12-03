@@ -2,7 +2,7 @@
 
 증권사로 주문을 보내지 않는다. 실제 시세(KIS 실시간 호가·체결, 조회만)를 보고 이 서버가 체결을 계산한다.
 - 시작 금액은 사용자가 정하고, 리셋하면 지금 회차를 끝내 결과를 남기고 새 회차를 연다(회차 기록은 지우지 않음).
-- 시간: 정규장·장 시작/마감 동시호가·장전/장후 시간외 종가·시간외 단일가(KRX)·넥스트레이드 프리/애프터.
+- 시간: 정규장·장 시작/마감 동시호가·장전/장후 시간외 종가·애프터마켓(16~20시)·넥스트레이드 프리/애프터.
 - 수수료·세금: FEE_RATE(매수·매도), TAX_RATE(매도) — 실제 증권사·세율과 다를 수 있어 값만 바꾸면 되게 한 곳에 둠.
 
 체결 규칙 (결정 009):
@@ -10,18 +10,25 @@
   지정가는 반대쪽 최우선 호가가 그 가격에 닿으면 체결, 실제 체결가가 정확히 그 가격이면 그 체결 수량만큼만(줄 서기 근사).
 - 동시호가(08:40~09:00, 15:20~15:30): 주문을 모아 두었다가 시가(9시 첫 체결)·종가로 한 번에. 지정가는 그 가격이 조건에 맞을 때만.
 - 장전 시간외(08:30~08:40)는 전일 종가, 장후 시간외(15:40~16:00)는 오늘 종가로 바로 체결.
-- 시간외 단일가(16:00~18:00, 10분마다): 실제 시간외 체결이 나올 때 그 가격으로, 지정가 조건 맞으면 체결.
+- 애프터마켓(16:00~20:00, 12-04 — KRX 시간외 단일가가 2026-09-14 없어지고 연속 매매로 바뀜): 정규장과 같은 연속 매매.
+  지정가만(ETF·ETN은 거래 없음), 가격 범위는 전일 종가 ±30%(KIS 상·하한가 그대로 — 12-03 관찰로 확인).
+- 연속 매매 체결은 '새로 난 체결'만 쓴다: 체결 시각(at)이 주문 시각보다 앞이면 그 주문에는 안 씀
+  (12-03 QA: 현재가를 새 체결로 봐서 거래가 없던 15:34에 15:19:59 가격으로 체결됨).
 - 세션이 끝나면 남은 수량은 자동 취소(당일 주문).
 
 통합 주문 (session="auto", 11-26 — 증권사 앱처럼 시간대를 고르지 않음):
 - 주문할 때·체결을 볼 때마다 지금 시각·종목(넥스트레이드 거래 여부)으로 들어갈 세션을 고른다 (auto_session).
-  NXT 종목: 08:00~08:50 NXT 프리 → 08:50~09:00 시가 동시호가 → 정규장 → 15:20~15:30 종가 동시호가 → 15:30~20:00 NXT 애프터.
-  그 밖 종목: 08:30~08:40 시장가는 전일 종가 → 시가 동시호가 → 정규장 → 종가 동시호가 → 15:40~16:00 시장가는 오늘 종가 → 16:00~18:00 단일가.
+  NXT 종목: 08:00~08:50 NXT 프리 → 08:50~09:00 시가 동시호가 → 정규장 → 15:20~15:30 종가 동시호가 → (15:30~15:40 거래 없음)
+            → 15:40~16:00 NXT 애프터 → 16:00~20:00 애프터마켓(KRX+NXT 통합 시세).
+  그 밖 종목: 08:30~08:40 시장가는 전일 종가 → 시가 동시호가 → 정규장 → 종가 동시호가 → 15:40~16:00 시장가는 오늘 종가
+            → 16:00~20:00 애프터마켓(KRX).
 - 미체결 지정가는 다음 시간대로 이어진다(9시 전 주문은 시가 동시호가, 15:30 전 주문은 종가 동시호가에도 참여).
-  그날 마지막 장(NXT 종목 20:00, 그 밖 18:00)이 끝나면 취소.
+  단 NXT가 아닌 종목의 15:30 전 주문은 15:35에 취소(KRX 정규장 주문은 애프터마켓으로 안 이어짐 — KRX_CARRY_TO_AFTER).
+  그날 마지막 장(20:00)이 끝나면 취소.
 """
 import os
 import sqlite3
+from decimal import Decimal
 import threading
 import time
 from contextlib import closing
@@ -36,18 +43,22 @@ _FAKE_T0 = time.time()
 FEE_RATE = 0.00015      # 증권사 수수료 0.015% (온라인 기준, 매수·매도 각각)
 TAX_RATE = 0.0020       # 매도 거래세 0.20% (2026년 기준 코스피 거래세+농특세·코스닥 같음 — 바뀌면 여기만)
 DEFAULT_CASH = 10_000_000
+# KRX 애프터마켓 규칙 중 거래소 원문으로 확인 못 한 것(증권사 공지·언론 기준, 12-04) — 틀린 게 확인되면 여기만 바꾼다
+AFTER_LIMIT_ONLY = True       # 애프터마켓(16~20시)은 지정가만
+KRX_CARRY_TO_AFTER = False    # NXT가 아닌 종목의 정규장 미체결 주문이 애프터마켓으로 이어지는지 (False → 15:35 취소)
 
 # 세션: id → (이름, 시작 'HH:MM', 끝, 종류, 거래소)
-#   kind: cont 연속 · auc_open 시가 동시호가 · auc_close 종가 동시호가 · close_prev 전일 종가 · close_today 오늘 종가 · single 단일가
+#   kind: cont 연속 · auc_open 시가 동시호가 · auc_close 종가 동시호가 · close_prev 전일 종가 · close_today 오늘 종가
+#   거래소: NX 넥스트레이드 · J KRX · UN 통합(NXT 종목이면 KRX+NXT, 아니면 KRX와 같음 — 12-03 관찰)
 SESSIONS = {
     "nxt_pre":     ("넥스트레이드 프리마켓", "08:00", "08:50", "cont", "NX"),
     "pre_close":   ("장전 시간외 (전일 종가)", "08:30", "08:40", "close_prev", "J"),
     "auc_open":    ("장 시작 동시호가", "08:40", "09:00", "auc_open", "J"),
     "regular":     ("정규장", "09:00", "15:20", "cont", "UN"),
     "auc_close":   ("장 마감 동시호가", "15:20", "15:30", "auc_close", "J"),
-    "nxt_after":   ("넥스트레이드 애프터마켓", "15:30", "20:00", "cont", "NX"),
+    "nxt_after":   ("넥스트레이드 애프터마켓", "15:40", "20:00", "cont", "NX"),   # 12-03 첫 체결 15:40:06 (15:30 아님)
     "post_close":  ("장후 시간외 (오늘 종가)", "15:40", "16:00", "close_today", "J"),
-    "single":      ("시간외 단일가", "16:00", "18:00", "single", "J"),
+    "after":       ("애프터마켓", "16:00", "20:00", "cont", "UN"),
 }
 
 
@@ -82,20 +93,20 @@ def auto_session(now: datetime, nxt: bool, open_day: bool = True) -> str | None:
     op = open_sessions(now, open_day)
     if nxt and "nxt_pre" in op:
         return "nxt_pre"
-    for k in ("regular", "auc_open", "auc_close"):
+    for k in ("regular", "auc_open", "auc_close", "after"):
         if k in op:
             return k
     if nxt and "nxt_after" in op:
         return "nxt_after"
-    for k in ("pre_close", "post_close", "single"):
+    for k in ("pre_close", "post_close"):
         if k in op:
             return k
     return None
 
 
 def auto_last_end(nxt: bool) -> int:
-    """통합 주문이 그날 살아 있는 마지막 시각(분) — 이후 취소. 단일가는 마지막 체결 반영 여유 5분."""
-    return _hm("20:00") if nxt else _hm("18:00") + 5
+    """통합 주문이 그날 살아 있는 마지막 시각(분) — 이후 취소. NXT 종목도 그 밖 종목도 애프터마켓 끝 20:00."""
+    return _hm("20:00")
 
 
 def next_open_text(now: datetime, nxt: bool) -> str:
@@ -104,8 +115,8 @@ def next_open_text(now: datetime, nxt: bool) -> str:
         return "08:00 넥스트레이드 프리마켓부터"
     if m < _hm("08:30"):
         return "08:30부터 (장전 시간외·동시호가)" if not nxt else "08:00부터"
-    if not nxt and _hm("15:30") <= m < _hm("15:40"):
-        return "15:40 장후 시간외부터"
+    if _hm("15:30") <= m < _hm("15:40"):
+        return "15:40 넥스트레이드 애프터마켓부터" if nxt else "15:40 장후 시간외부터"
     return "내일 " + ("08:00 넥스트레이드 프리마켓" if nxt else "08:30 장전 시간외") + "부터"
 
 
@@ -118,11 +129,12 @@ def tick_size(price: float) -> int:
 
 
 def fee_of(amount: float) -> int:
-    return int(amount * FEE_RATE)
+    """원 미만 버림. 소수 곱셈(200000*0.00015=29.999…)이 1원 적게 나와 Decimal로 (12-03 QA — 1~300만 원 중 104개)."""
+    return int(Decimal(int(round(amount))) * Decimal(str(FEE_RATE)))
 
 
 def tax_of(amount: float) -> int:
-    return int(amount * TAX_RATE)
+    return int(Decimal(int(round(amount))) * Decimal(str(TAX_RATE)))
 
 
 class PaperError(ValueError):
@@ -252,9 +264,9 @@ class Paper:
 
     # ── 주문 ─────────────────────────────────────────────────────────────
     def place(self, code: str, name: str, side: str, otype: str, price: int | None, qty: int, session: str,
-              quote: dict, now: datetime | None = None, open_day: bool = True, nxt: bool = False) -> dict:
+              quote: dict, now: datetime | None = None, open_day: bool = True, nxt: bool = False, etp: bool = False) -> dict:
         """주문 접수 → 바로 체결 가능한 만큼 체결. quote = {price, prev_close, close, upper, lower, asks, bids}.
-        반환: 주문 행(dict)."""
+        etp = ETF·ETN(애프터마켓 거래 없음). 반환: 주문 행(dict)."""
         now = now or now_kst()
         side, otype = side.lower(), otype.lower()
         if side not in ("buy", "sell") or otype not in ("limit", "market"):
@@ -269,7 +281,11 @@ class Paper:
             raise PaperError(f"지금은 {SESSIONS.get(session, ('이 세션',))[0]} 시간이 아님")
         kind = SESSIONS[eff][3]
         if session == AUTO and kind in ("close_prev", "close_today") and otype == "limit":
-            kind = "wait"        # 통합 지정가는 시간외 종가가 아니라 다음 동시호가·단일가를 기다림
+            kind = "wait"        # 통합 지정가는 시간외 종가가 아니라 다음 동시호가·애프터마켓을 기다림
+        if etp and (eff == "after" or (kind == "wait" and eff == "post_close")):
+            raise PaperError("ETF·ETN은 애프터마켓(16:00~20:00)에 거래하지 않아요")
+        if eff == "after" and otype == "market" and AFTER_LIMIT_ONLY:
+            raise PaperError("애프터마켓(16:00~20:00)엔 지정가만 돼요")
         qty = int(qty)
         if qty <= 0:
             raise PaperError("수량은 1주 이상")
@@ -278,8 +294,6 @@ class Paper:
             if not ref:
                 raise PaperError("기준 종가를 아직 모름")
             otype, price = "limit", int(ref)
-        elif kind == "single" and otype == "market":
-            raise PaperError("시간외 단일가 시간(16:00~18:00)엔 지정가만 돼요")
         if otype == "limit":
             price = int(price or 0)
             if price <= 0:
@@ -287,10 +301,7 @@ class Paper:
             t = tick_size(price)
             if price % t:
                 raise PaperError(f"호가 단위는 {t:,}원")
-            lo, hi = quote.get("lower"), quote.get("upper")
-            if kind == "single" and quote.get("close"):
-                c = quote["close"]
-                lo, hi = int(c * 0.9), int(c * 1.1)
+            lo, hi = quote.get("lower"), quote.get("upper")      # 애프터마켓도 전일 종가 ±30% = 정규장 상·하한가 (12-03 관찰)
             if lo and hi and not (lo <= price <= hi):
                 raise PaperError(f"가격 범위 {int(lo):,} ~ {int(hi):,}원")
         else:
@@ -471,8 +482,9 @@ class Paper:
                         break
         return fills
 
-    def on_trade(self, code: str, venue: str, price: float, vol: int, kind: str = "cont") -> list:
-        """실제 체결이 들어왔을 때. kind: cont(연속)·open(9시 첫 체결)·close(종가 확정)·single(시간외 단일가 체결)."""
+    def on_trade(self, code: str, venue: str, price: float, vol: int, kind: str = "cont", at: float | None = None) -> list:
+        """실제 체결이 들어왔을 때. kind: cont(연속)·open(9시 첫 체결)·close(종가 확정).
+        at = 그 체결이 난 시각(초). 주문보다 먼저 난 체결로는 그 주문을 체결하지 않는다 (12-03 QA)."""
         price = int(price)
         self.mark(code, price)
         fills, now = [], now_kst()
@@ -488,12 +500,12 @@ class Paper:
                 k = "auc_open"
             elif auto and kind == "close" and o["ts"] < t_close:  # 15:30 전 통합 주문은 종가 동시호가에 참여
                 k = "auc_close"
-            elif auto and kind == "single" and not o["nxt"]:     # 18:00 마지막 단일가 체결이 늦게 잡혀도 반영
-                k = "single"
             left = o["qty"] - o["filled"]
             lim = o["price"]
             ok = lim is None or (o["side"] == "buy" and price <= lim) or (o["side"] == "sell" and price >= lim)
-            if kind == "cont" and k == "cont" and s and s[4] == venue and lim is not None and not self._hold_for_auction(o, now):
+            if kind == "cont" and at is not None and at < o["ts"]:
+                f = None                                         # 주문 전에 난 체결
+            elif kind == "cont" and k == "cont" and s and s[4] == venue and lim is not None and not self._hold_for_auction(o, now):
                 # 지정가보다 유리한 가격에 체결이 났으면 내 주문도 그 가격(=지정가)에 다 체결, 같은 가격이면 그 수량만큼
                 if (o["side"] == "buy" and price < lim) or (o["side"] == "sell" and price > lim):
                     f = self._fill_order(o["id"], lim, left)
@@ -504,8 +516,6 @@ class Paper:
             elif kind == "open" and k == "auc_open" and ok:
                 f = self._fill_order(o["id"], price, left)
             elif kind == "close" and k == "auc_close" and ok:
-                f = self._fill_order(o["id"], price, left)
-            elif kind == "single" and k == "single" and ok:
                 f = self._fill_order(o["id"], price, left)
             else:
                 f = None
@@ -521,17 +531,21 @@ class Paper:
         m = now.hour * 60 + now.minute
         today = now.strftime("%Y-%m-%d")
         n = 0
+        t1530 = now.replace(hour=15, minute=30, second=0, microsecond=0).timestamp()
         with self._lock, closing(self._db()) as con:
             for o in con.execute("SELECT * FROM orders WHERE status='open'").fetchall():
+                reason = "세션 종료"
                 if o["session"] == AUTO:
                     gone = o["day"] != today or m >= auto_last_end(bool(o["nxt"]))
+                    if not gone and not o["nxt"] and not KRX_CARRY_TO_AFTER and m >= _hm("15:35") and o["ts"] < t1530:
+                        gone, reason = True, "정규장 주문은 애프터마켓으로 이어지지 않음"   # 종가 동시호가 처리 5분 뒤
                 else:
                     s = SESSIONS.get(o["session"])
-                    grace = 5 if s and s[3] in ("auc_open", "auc_close", "single") else 0
+                    grace = 5 if s and s[3] in ("auc_open", "auc_close") else 0
                     gone = o["day"] != today or not s or m >= _hm(s[2]) + grace
                 if gone:
-                    con.execute("UPDATE orders SET status=?, reason='세션 종료' WHERE id=?",
-                                ("cancelled" if o["filled"] == 0 else "partial", o["id"]))
+                    con.execute("UPDATE orders SET status=?, reason=? WHERE id=?",
+                                ("cancelled" if o["filled"] == 0 else "partial", reason, o["id"]))
                     n += 1
             con.commit()
         return n

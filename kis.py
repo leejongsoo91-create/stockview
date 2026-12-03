@@ -378,6 +378,16 @@ def last_trade(code: str, mkt: str = "J") -> tuple[str, int] | None:
     return rows[0].get("stck_cntg_hour") or "", _i(rows[0].get("stck_prpr"))
 
 
+def recent_trades(code: str, mkt: str = "UN") -> list[tuple[str, int, int]] | None:
+    """최근 체결 목록 [(HHMMSS, 가격, 체결량)] 최신부터 (최대 30건). 조회 실패면 None.
+    모의투자가 '새로 난 체결'만 쓰게 (12-03 QA: 현재가를 새 체결로 봐서 거래가 없던 시각에 체결됨). mkt J·NX·UN."""
+    j = get(_Q + "inquire-ccnl", "FHKST01010300", {"FID_COND_MRKT_DIV_CODE": mkt, "FID_INPUT_ISCD": code})
+    if j is None:
+        return None
+    return [(r.get("stck_cntg_hour") or "", _i(r.get("stck_prpr")), _i(r.get("cntg_vol")))
+            for r in j.get("output") or [] if _i(r.get("stck_prpr")) and r.get("stck_cntg_hour")]
+
+
 def minute_bars(code: str, mkt: str, hour: str) -> list[tuple] | None:
     """오늘 1분봉 — hour(HHMMSS)까지 최근 30개, 최신부터. [(날짜, HHMMSS, 시가, 고가, 저가, 종가, 그 1분 거래량)].
     mkt NX = 넥스트레이드(08:00 프리마켓 포함), J = KRX. 시세가 없는 분은 가격 0으로 온다."""

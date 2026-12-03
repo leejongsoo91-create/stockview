@@ -2453,6 +2453,7 @@ _pp_focus = {"code": None, "name": "", "session": None, "at": 0.0}
 _pp_q: dict[str, dict] = {}          # 종목 → {book, trade, ticks(deque), venue}
 _PP_WS = os.environ.get("STOCKVIEW_KIS_WS", "").strip() == "1"
 _pp_rt = None
+_pp_seen: dict[tuple, tuple] = {}     # (종목, 거래소) → (체결 계산에 마지막으로 쓴 체결 HHMMSS, 그 초에 쓴 건수) — 같은 체결 두 번 안 쓰기
 
 
 def _pp_emit(event, data):
@@ -2469,12 +2470,19 @@ def _pp_open_day() -> bool:
 
 
 def _pp_feed_venue(session: str | None) -> str:
-    """세션 → 시세 출처: 넥스트레이드 NX · 시간외 단일가 OT · 그 밖 통합 UN."""
+    """세션 → 시세 출처: 넥스트레이드 NX · 그 밖 통합 UN (16~20시 애프터마켓도 UN — NXT 종목이면 KRX+NXT 합친 값, 12-03 관찰)."""
     if not session or session not in paper.SESSIONS:
         return "UN"
-    if session == "single":
-        return "OT"
     return "NX" if paper.SESSIONS[session][4] == "NX" else "UN"
+
+
+def _pp_etp(code: str) -> bool | None:
+    """ETF·ETN인지 — 애프터마켓(16~20시)에 거래하지 않음 (12-03 관찰: KODEX 200 16시 뒤 체결 0).
+    종목 목록을 아직 못 받았으면(서버 켠 직후) None."""
+    rows = cache.get("kr_stocks") or []
+    if not any(x.get("kind") for x in rows[:200]):              # 켠 직후 야후 값만 있고 네이버 종류(주식·ETF·ETN)가 아직 없음
+        return None
+    return next((x.get("kind") in ("etf", "etn") for x in rows if x.get("code") == code), False)
 
 
 def _pp_nxt_known(code: str) -> bool | None:
@@ -2511,15 +2519,20 @@ def _pp_phase(code: str) -> dict:
     if not s:
         return {"id": None, "nxt": nx, "name": "장 닫힘", "note": paper.next_open_text(now, nx) if _pp_open_day() else "오늘은 휴장"}
     v = paper.SESSIONS[s]
-    note = {"close_prev": "시장가는 전일 종가로 바로 체결 · 지정가는 9시 시가 동시호가로", "close_today": "시장가는 오늘 종가로 바로 체결 · 지정가는 16시 단일가로",
-            "auc_open": "9시 시가로 한 번에 체결", "auc_close": "15:30 종가로 한 번에 체결", "single": "10분마다 한 가격으로 체결 · 지정가만"}.get(v[3], "")
-    return {"id": s, "nxt": nx, "name": v[0], "kind": v[3], "end": v[2], "note": note}
+    note = {"close_prev": "시장가는 전일 종가로 바로 체결 · 지정가는 9시 시가 동시호가로", "close_today": "시장가는 오늘 종가로 바로 체결 · 지정가는 16시 애프터마켓으로",
+            "auc_open": "9시 시가로 한 번에 체결", "auc_close": "15:30 종가로 한 번에 체결"}.get(v[3], "")
+    limit_only = s == "after" and paper.AFTER_LIMIT_ONLY
+    if s == "after":
+        note = ("KRX+넥스트레이드 통합 시세로 연속 체결" if nx else "KRX 시세로 연속 체결") + (" · 지정가만" if limit_only else "")
+        if _pp_etp(code):
+            note = "ETF·ETN은 애프터마켓에 거래하지 않아요"
+    return {"id": s, "nxt": nx, "name": v[0], "kind": v[3], "end": v[2], "note": note, "limit_only": limit_only}
 
 
 def _pp_default_session(now=None) -> str | None:
     """지금 고를 세션 기본값: 정규장 > 동시호가 > 시간외 종가·단일가 > 넥스트레이드."""
     op = paper.open_sessions(now or paper.now_kst(), _pp_open_day())
-    for k in ("regular", "auc_open", "auc_close", "pre_close", "post_close", "single", "nxt_pre", "nxt_after"):
+    for k in ("regular", "auc_open", "auc_close", "pre_close", "post_close", "after", "nxt_pre", "nxt_after"):
         if k in op:
             return k
     return None
@@ -2543,27 +2556,48 @@ def _pp_on_data(d: dict) -> None:
         prev = q.get("trade") or {}
         q["trade"] = dict(d, at=time.time())
         if d.get("price"):
-            if venue == "OT":
-                PAPER.on_trade(code, "J", d["price"], d.get("vol") or 0, "single")
-            elif venue in ("UN", "NX"):
+            if d.get("nofill"):                          # 조회한 현재가 — 화면·평가용. 체결 계산은 _pp_feed_trades가 새 체결로만
+                PAPER.mark(code, d["price"])
+            elif venue in ("UN", "NX"):                  # 웹소켓 실시간 체결 = 방금 난 체결
                 PAPER.on_trade(code, venue, d["price"], d.get("vol") or 0, "cont")
+                if d.get("hour"):
+                    _pp_seen[(code, venue)] = (str(d["hour"])[:6], 10 ** 6)
             if d.get("vol") and (d.get("acml_vol") != prev.get("acml_vol") or d.get("hour") != prev.get("hour")):
                 q["ticks"].appendleft({k: d.get(k) for k in ("hour", "price", "chg", "rate", "vol", "side", "venue")})
         _pp_emit("paper_tick", q["trade"])
 
 
-def _pp_rest_focus(code: str, venue: str) -> None:
-    """웹소켓을 안 쓰는 서버: 보는 종목 호가·현재가를 조회해 실시간처럼 넘긴다."""
-    if venue == "OT":
-        b, t = kis.overtime_book(code), kis.overtime(code)
-        if b:
-            _pp_on_data(dict(b, type="book", venue="OT", code=code))
-        if t and t.get("price"):
-            prev = (_pp_q.get(code) or {}).get("trade") or {}
-            dv = t["vol"] - (prev.get("acml_vol") or t["vol"]) if prev.get("venue") == "OT" else 0
-            _pp_on_data({"type": "trade", "venue": "OT", "code": code, "price": t["price"], "vol": max(dv, 0), "acml_vol": t["vol"],
-                         "hour": paper.now_kst().strftime("%H%M%S")})
+def _pp_feed_trades(code: str, venue: str) -> None:
+    """최근 체결 목록에서 지난번 뒤에 새로 난 체결만 체결 계산에 넣는다(체결 시각 함께 — 주문 전 체결은 안 씀).
+    12-03 QA: 현재가(15:19:59 마지막 체결)를 새 체결로 봐서 넥스트레이드 거래가 없던 15:34에 주문이 체결됨."""
+    rows = kis.recent_trades(code, venue)
+    if not rows:
         return
+    now = paper.now_kst()
+    nowh = now.strftime("%H%M%S")
+    rows = [r for r in rows if r[0] <= nowh]             # 시각이 지금보다 뒤면 전날 기록 — 안 씀
+    if not rows:
+        return
+    PAPER.mark(code, rows[0][1])
+    key = (code, venue)
+    lh, ln = _pp_seen.get(key) or ((now - timedelta(seconds=60)).strftime("%H%M%S"), 0)   # 처음 보면 최근 1분만
+    newest = rows[0][0]
+    _pp_seen[key] = (newest, sum(1 for r in rows if r[0] == newest)) if newest != lh else (lh, max(ln, sum(1 for r in rows if r[0] == lh)))
+    day0 = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    same = 0
+    for h, p, v in reversed(rows):                       # 오래된 것부터
+        if h < lh:
+            continue
+        if h == lh:
+            same += 1
+            if same <= ln:
+                continue
+        at = day0 + int(h[:2]) * 3600 + int(h[2:4]) * 60 + int(h[4:6])
+        PAPER.on_trade(code, venue, p, v, "cont", at=at)
+
+
+def _pp_rest_focus(code: str, venue: str) -> None:
+    """보는 종목 호가·현재가를 조회해 화면에 넘기고, 웹소켓이 없으면 새로 난 체결로 체결 계산."""
     b = kis.book(code, venue)
     if b:
         _pp_on_data({"type": "book", "venue": venue, "code": code, "asks": b["asks"], "bids": b["bids"],
@@ -2574,7 +2608,9 @@ def _pp_rest_focus(code: str, venue: str) -> None:
         dv = t["vol"] - prev["acml_vol"] if prev.get("acml_vol") and prev.get("venue") == venue else 0
         _pp_on_data({"type": "trade", "venue": venue, "code": code, "price": t["price"], "chg": t["chg"], "rate": t["rate"],
                      "open": t["open"], "high": t["high"], "low": t["low"], "vol": max(dv, 0), "acml_vol": t["vol"],
-                     "side": "", "hour": paper.now_kst().strftime("%H%M%S")})
+                     "side": "", "hour": paper.now_kst().strftime("%H%M%S"), "nofill": True})
+    if not _pp_rt:                                        # 웹소켓이면 실시간 체결이 이미 들어옴
+        _pp_feed_trades(code, venue)
 
 
 def _paper_loop():
@@ -2587,8 +2623,7 @@ def _paper_loop():
     if _PP_WS:
         _pp_rt = kis.Realtime(_pp_on_data)
         threading.Thread(target=_pp_rt.run, daemon=True, name="kis-ws").start()
-    last = {"focus": 0.0, "others": 0.0, "expire": 0.0, "equity": 0.0, "single": 0.0, "acct": 0.0, "held": 0.0}
-    ot_vol: dict[str, int] = {}
+    last = {"focus": 0.0, "others": 0.0, "expire": 0.0, "equity": 0.0, "acct": 0.0, "held": 0.0}
     while True:
         try:
             now = paper.now_kst()
@@ -2619,10 +2654,7 @@ def _paper_loop():
                     effs = [paper.SESSIONS.get(PAPER.eff_session(o, now, open_day)) for o in PAPER.open_orders(o_code)]
                     kinds = {s[4] for s in effs if s and s[3] == "cont"}
                     for v in kinds:
-                        pr = kis.price(o_code, v)
-                        if pr:
-                            PAPER.on_trade(o_code, v, pr["price"], 0, "cont")
-                            PAPER.on_book(o_code, v, [], [], pr["price"])
+                        _pp_feed_trades(o_code, v)               # 새로 난 체결만 (현재가를 체결로 보지 않음 — 12-03 QA)
             # 보유 종목 중 시세가 안 들어오는 것 — 30초마다 현재가만 받아 평가액에 반영
             if op and t - last["held"] >= 30:
                 last["held"] = t
@@ -2630,7 +2662,7 @@ def _paper_loop():
                     if t - PAPER.last_at.get(h_code, 0) < 25:       # 실시간·미체결 확인으로 방금 받은 종목
                         continue
                     fv = _pp_feed_venue(_pp_auto(h_code, now) or "regular")
-                    pr = (kis.price(h_code, fv) if fv in ("UN", "NX", "J") else None) or kis.price(h_code, "J")
+                    pr = kis.price(h_code, fv) or kis.price(h_code, "J")
                     if pr and pr.get("price"):
                         PAPER.mark(h_code, pr["price"])
             # 동시호가: 9시 시가·15시 30분 종가로 (5분 동안 시도)
@@ -2648,16 +2680,6 @@ def _paper_loop():
                             px = lt[1] if lt and "153000" <= lt[0] < "154000" else 0
                         if px:
                             PAPER.on_trade(o_code, "J", px, 0, "open" if kind == "auc_open" else "close")
-            # 시간외 단일가: 20초마다 체결량이 늘었으면 그 가격으로
-            if "single" in op or (m < 18 * 60 + 5 and m >= 16 * 60):
-                if t - last["single"] >= 20:
-                    last["single"] = t
-                    for o_code in {o["code"] for o in PAPER.open_orders() if o["session"] == "single" or (o["session"] == paper.AUTO and not o["nxt"])}:
-                        ot = kis.overtime(o_code)
-                        if ot and ot["price"] and ot["vol"] > ot_vol.get(o_code, 0):
-                            if o_code in ot_vol:
-                                PAPER.on_trade(o_code, "J", ot["price"], ot["vol"] - ot_vol[o_code], "single")
-                            ot_vol[o_code] = ot["vol"]
             if t - last["expire"] >= 30:
                 last["expire"] = t
                 if PAPER.expire(now, open_day):
@@ -2839,7 +2861,7 @@ def paper_order_api():
     q = _pp_q.get(c) or {}
     t0 = time.time()
     fresh = lambda x, age: bool(x) and x.get("venue") == venue and (x.get("at", 0) >= t0 or t0 - x.get("at", 0) <= age)
-    if venue != "OT" and not (fresh(q.get("book"), 5) and fresh(q.get("trade"), 35)):   # 실시간은 체결이 뜸할 수 있어 35초(30초마다 보정 조회)
+    if not (fresh(q.get("book"), 5) and fresh(q.get("trade"), 35)):   # 실시간은 체결이 뜸할 수 있어 35초(30초마다 보정 조회)
         _pp_rest_focus(c, venue)
         q = _pp_q.get(c) or {}
     book = q.get("book") if fresh(q.get("book"), 5) else {}
@@ -2851,10 +2873,13 @@ def paper_order_api():
              "asks": book.get("asks") or [], "bids": book.get("bids") or []}
     if venue == "NX" and not nx:
         return jsonify({"error": "넥스트레이드에서 거래하지 않는 종목이에요"}), 400
+    etp = _pp_etp(c)
+    if etp is None and eff in ("after", "post_close"):           # ETF·ETN인지 모르면 애프터마켓 주문을 받지 않음
+        return jsonify({"error": "종목 정보를 불러오는 중이에요. 잠시 뒤 다시 해 주세요"}), 503
     try:
         nm = str(d.get("name") or "").strip() or next((x.get("name") for x in (cache.get("kr_stocks") or []) if x.get("code") == c), "") or c
         o = PAPER.place(c, nm[:40], str(d.get("side")), str(d.get("otype") or "limit"),
-                        d.get("price"), int(d.get("qty") or 0), sess, quote, open_day=_pp_open_day(), nxt=nx)
+                        d.get("price"), int(d.get("qty") or 0), sess, quote, open_day=_pp_open_day(), nxt=nx, etp=bool(etp))
     except (paper.PaperError, ValueError) as e:
         return jsonify({"error": str(e)}), 400
     st = PAPER.state()

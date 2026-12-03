@@ -223,11 +223,11 @@ function _ppRenderPhase(ph) {
 function _ppRenderHead() {
   _ppRenderPhase(_pp.quote && _pp.quote.phase);
   const t = _pp.trade || {}, p = (_pp.quote && _pp.quote.price) || {};
-  const price = t.price || p.price, chg = t.chg != null && t.venue !== 'OT' ? t.chg : p.chg, rate = t.rate != null && t.venue !== 'OT' ? t.rate : p.rate;
+  const price = t.price || p.price, chg = t.chg != null ? t.chg : p.chg, rate = t.rate != null ? t.rate : p.rate;
   const cls = _ppCls(chg);
   const html = price ? `<b class="${cls}">${_ppW(price)}</b>
     <span class="${cls}">${chg > 0 ? '▲' : chg < 0 ? '▼' : ''} ${_ppW(Math.abs(chg || 0))} (${rate > 0 ? '+' : ''}${(+rate || 0).toFixed(2)}%)</span>
-    ${t.venue === 'OT' ? '<small class="pp-tag">시간외 단일가</small>' : t.venue === 'NX' ? '<small class="pp-tag">NXT</small>' : ''}` : '<span class="pp-muted">시세를 불러오는 중…</span>';
+    ${t.venue === 'NX' ? '<small class="pp-tag">NXT</small>' : ''}` : '<span class="pp-muted">시세를 불러오는 중…</span>';
   document.getElementById('pp-price-now').innerHTML = html;
   const mp = document.getElementById('pp-mbar-price');
   if (mp) mp.innerHTML = price ? `<b class="${cls}">${_ppW(price)}</b> <small class="${cls}">${rate > 0 ? '+' : ''}${(+rate || 0).toFixed(2)}%</small>` : '';
@@ -250,7 +250,7 @@ function _ppRenderBook() {
       <span class="pp-q">${side === 'bid' ? `<i style="width:${q / mx * 100}%"></i><em>${_ppW(q)}</em>` : ''}</span></button>`;
   el.innerHTML = `<div class="pp-book-hd"><span>매도 잔량</span><span>가격</span><span>매수 잔량</span></div>
     ${asks.slice().reverse().map(x => row(x[0], x[1], 'ask')).join('')}${bids.map(x => row(x[0], x[1], 'bid')).join('')}
-    <div class="pp-book-ft"><span class="down">${_ppW(b.total_ask)}</span><span>총 잔량${b.venue === 'OT' ? ' · 시간외' : b.venue === 'NX' ? ' · NXT' : ''}</span><span class="up">${_ppW(b.total_bid)}</span></div>`;
+    <div class="pp-book-ft"><span class="down">${_ppW(b.total_ask)}</span><span>총 잔량${b.venue === 'NX' ? ' · NXT' : ''}</span><span class="up">${_ppW(b.total_bid)}</span></div>`;
 }
 
 function _ppRenderTicks() {
@@ -267,15 +267,18 @@ function _ppRenderTicks() {
 
 // ── 주문 ─────────────────────────────────────────────────────────────
 function _ppKind() { const ph = _pp.quote && _pp.quote.phase; return ph && ph.id ? ph.kind : null; }
+// 애프터마켓(16~20시)은 지정가만 (12-04 — 시간외 단일가가 없어지고 연속 매매로 바뀜)
+function _ppLimitOnly() { const ph = _pp.quote && _pp.quote.phase; return !!(ph && ph.id && ph.limit_only); }
 
 function _ppRenderOrder() {
   if (!_pp.booted) return;
   const buy = _pp.side === 'buy', kind = _ppKind(), st = _pp.state || {};
   document.querySelectorAll('#pp-side button').forEach(b => b.classList.toggle('on', b.dataset.side === _pp.side));
-  if (kind === 'single' && _pp.otype === 'market') _pp.otype = 'limit';
+  const limitOnly = _ppLimitOnly();
+  if (limitOnly && _pp.otype === 'market') _pp.otype = 'limit';
   document.querySelectorAll('#pp-otype button').forEach(b => {
     b.classList.toggle('on', b.dataset.ot === _pp.otype);
-    b.disabled = kind === 'single' && b.dataset.ot === 'market';
+    b.disabled = limitOnly && b.dataset.ot === 'market';
   });
   const pr = document.getElementById('pp-price');
   pr.disabled = _pp.otype === 'market';
