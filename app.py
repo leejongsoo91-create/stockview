@@ -1731,8 +1731,11 @@ _scheduler = BackgroundScheduler(job_defaults={"coalesce": True, "misfire_grace_
 _scheduler.add_job(refresh_stocks,          "interval", minutes=5,  id="stocks")
 _scheduler.add_job(refresh_us_quotes,       "interval", minutes=1,  id="us_quotes")   # 장중만 실제 수집 (네이버, 약 70요청)
 _scheduler.add_job(refresh_kr_stocks,       "interval", minutes=5,  id="kr_stocks")   # 야후는 네이버가 끊겼을 때만 — 평소엔 캐시만 다시 올림
-_scheduler.add_job(lambda: refresh_kr_stocks(force=True), "cron", day_of_week="mon-fri", hour=20, minute=30,
-                   id="kr_stocks_daily")   # 하루 한 번 야후: 52주 최고·최저, 네이버에 없는 종목 (12-03)
+# 하루 한 번 야후: 52주 최고·최저, 네이버에 없는 종목 (12-03)
+# 개발 서버는 STOCKVIEW_KR_DAILY=0으로 끈다 — 같은 집 인터넷에서 집 서버와 동시에 받으면 429 (12-04)
+if os.environ.get("STOCKVIEW_KR_DAILY", "").strip() != "0":
+    _scheduler.add_job(lambda: refresh_kr_stocks(force=True), "cron", day_of_week="mon-fri", hour=20, minute=30,
+                       id="kr_stocks_daily")
 _scheduler.add_job(refresh_kr_quotes,       "interval", minutes=1,  id="kr_quotes")   # 장중만 실제 수집 (네이버, 약 44요청)
 _scheduler.add_job(refresh_market_breadth,  "interval", minutes=1,  id="market_breadth")   # 정규장만 실제로 셈 (11-23)
 _scheduler.add_job(lambda: refresh_kr_quotes(force=True), "cron", day_of_week="mon-fri", hour=16, minute=5,
