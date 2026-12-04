@@ -2217,7 +2217,7 @@ main { padding: 20px calc(20px + var(--rail-w)) 20px 20px; max-width: calc(1600p
 .chart-ticker-name  { font-size: 20px; font-weight: 800; margin-right: 8px; }
 .chart-company-name { font-size: 13px; color: var(--muted); }
 #chart-price-badge  { font-size: 15px; font-weight: 700; text-align: right; line-height: 1.5; }
-#lw-chart { padding: 0; position: relative; touch-action: none; } /* 터치 드래그줌 제스처가 브라우저 기본 스크롤/핀치와 충돌하지 않도록 */
+#lw-chart { padding: 0; position: relative; touch-action: pan-y; } /* 위아래 밀기만 화면 스크롤, 옆 밀기·두 손가락은 차트(이동·확대) — 12-05 */
 
 /* ── 차트 거래량·거래대금 표시 + 📊 거래 추이 창 (11-17) ── */
 .chart-vol-legend {

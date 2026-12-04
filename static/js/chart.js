@@ -442,10 +442,13 @@ function _createLWChart() {
       rightOffset: _RIGHT_PAD_BARS, // 마지막 봉 오른쪽 여백(HTS처럼) — 11-16 40→10칸(빈 공간이 너무 많았음). fixRightEdge와 같이 쓰면 여백이 무시되므로 fixRightEdge는 뺌
     },
     // 좌클릭 드래그는 국내 HTS 방식 구간 확대/축소 제스처로 대체 (_bindChartZoomEvents 참고) — 기본 패닝은 끔
-    handleScroll: { pressedMouseMove: false },
-    // 휠/핀치 줌도 끔 — 커스텀 드래그 제스처와 동시에 반응하면 터치에서 충돌하므로 줌 조작은 하나로 통일
-    handleScale: false,
+    // 터치(12-05): 증권 앱처럼 옆으로 밀면 이동·두 손가락 확대, 위아래 밀기는 화면 스크롤로 넘긴다(vertTouchDrag 끔)
+    handleScroll: { pressedMouseMove: false, horzTouchDrag: true, vertTouchDrag: false },
+    // 마우스 휠 줌은 그대로 끔(PC는 HTS 드래그 확대 하나로) — 터치만 두 손가락 확대
+    handleScale: { mouseWheel: false, pinch: true, axisPressedMouseMove: false, axisDoubleClickReset: false },
   });
+  // 터치는 꾹 누르면 십자선이 손가락을 따라오고, 손을 떼면 사라짐(그냥 닿기만 해선 안 남게 _finishTouch에서 지움)
+  _lwChart.applyOptions({ trackingMode: { exitMode: LightweightCharts.TrackingModeExitMode.OnTouchEnd } });
 
   // 추세 배경(⚙ 지표 → 신호) — 캔들보다 먼저 만들어야 캔들 뒤에 깔린다. 별도 축을 꽉 채우는 막대
   _sigBgSeries = _lwChart.addHistogramSeries({ priceScaleId: 'sigbg', priceLineVisible: false, lastValueVisible: false,
@@ -579,6 +582,39 @@ function _bindChartZoomEvents() {
   const container = document.getElementById('lw-chart');
   // 터치 더블탭 감지용 (마우스의 dblclick에 해당 — 전체보기 복귀)
   let _lastTapTime = 0, _lastTapX = null, _lastTapY = null;
+  // 휴대폰(터치, 12-05): HTS 드래그 확대는 마우스·펜만. 터치는 이동·확대를 차트 기본 기능에 맡기고
+  // 여기서는 짧은 탭(그림 선택·두 번 톡톡 = 전체보기)과 꾹 누름(손 뗀 자리 가격 = 모의투자 주문 가격)만 가린다
+  const _touchIds = new Set();
+  let _touch = null;                       // {x, y, t, moved, multi}
+  const _LONG_MS = 450, _TAP_MOVE = 10;
+  const _finishTouch = e => {
+    const t = _touch;
+    if (_touchIds.size) return;            // 아직 다른 손가락이 닿아 있음(두 손가락 확대 중)
+    _touch = null;
+    if (!t || e.type !== 'pointerup' || t.multi || t.moved) return;   // 화면 스크롤(취소)·이동·확대
+    const rect = container.getBoundingClientRect();
+    const endX = e.clientX - rect.left, endY = e.clientY - rect.top;
+    const held = Date.now() - t.t;
+    if (held >= _LONG_MS) {                // 꾹 누름 → 십자선을 놓은 자리
+      if (typeof window._ppChartClick === 'function') window._ppChartClick(_yToPrice(endY));
+      return;
+    }
+    if (Math.hypot(endX - t.x, endY - t.y) > _TAP_MOVE) return;
+    const hit = _hitTestDrawings(endX, endY);
+    _selectedDrawId = hit ? hit.id : null;
+    _redrawDrawings();
+    _lwChart.clearCrosshairPosition();     // 짧은 탭으로는 십자선을 남기지 않음
+    const now = Date.now();
+    const near = _lastTapX != null && Math.hypot(endX - _lastTapX, endY - _lastTapY) < 25;
+    if (near && (now - _lastTapTime) < 350) {   // 두 번 톡톡 = 전체보기
+      _fitChart();
+      _prevVisibleRange = null;
+      _syncFocusBtn();
+      _lastTapTime = 0; _lastTapX = null; _lastTapY = null;
+    } else {
+      _lastTapTime = now; _lastTapX = endX; _lastTapY = endY;
+    }
+  };
 
   // pointerdown/move/up: 마우스·터치·펜을 하나의 이벤트로 통합 처리(로직 중복 없이 터치 지원)
   container.addEventListener('pointerdown', e => {
@@ -598,8 +634,20 @@ function _bindChartZoomEvents() {
       const hp = _hitTestHandle(_selectedDrawId, x, y);
       if (hp != null) {
         _dragHandleInfo = { id: _selectedDrawId, pointIndex: hp };
+        if (e.pointerType === 'touch') {    // 손잡이를 끄는 동안엔 차트가 같이 밀리지 않게
+          _touchIds.add(e.pointerId);
+          _lwChart.applyOptions({ handleScroll: { horzTouchDrag: false } });
+        }
         return;
       }
+    }
+
+    // 터치: 줌 상자 없이 탭·꾹 누름만 기록 (이동·확대는 차트가 처리)
+    if (e.pointerType === 'touch') {
+      _touchIds.add(e.pointerId);
+      if (_touchIds.size > 1) { if (_touch) _touch.multi = true; return; }
+      _touch = { x, y, t: Date.now(), moved: false, multi: false };
+      return;
     }
 
     // 3) 평소: 기존 HTS 줌 드래그 시작
@@ -615,6 +663,9 @@ function _bindChartZoomEvents() {
     const rect = container.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
+    // 꾹 누르기 전에 손가락이 움직였으면 탭·꾹 누름이 아니라 이동
+    if (e.pointerType === 'touch' && _touch && !_touch.moved && Date.now() - _touch.t < _LONG_MS
+        && Math.hypot(x - _touch.x, y - _touch.y) > _TAP_MOVE) _touch.moved = true;
 
     // 손잡이 드래그 중: 끝점 위치 실시간 갱신
     if (_dragHandleInfo) {
@@ -640,6 +691,11 @@ function _bindChartZoomEvents() {
   });
 
   const finishDrag = e => {
+    if (e.pointerType === 'touch') {
+      const had = _touchIds.delete(e.pointerId);
+      if (!_dragHandleInfo) { if (had) _finishTouch(e); return; }
+      _lwChart.applyOptions({ handleScroll: { horzTouchDrag: true } });
+    }
     if (_dragHandleInfo) {
       _dragHandleInfo = null;
       _persistCurrentDrawings();
@@ -662,18 +718,6 @@ function _bindChartZoomEvents() {
       _redrawDrawings();
       // 💹 모의투자 모드: 그림이 아닌 곳을 누르면 그 가격이 주문 가격으로 (11-26)
       if (!hit && typeof window._ppChartClick === 'function') window._ppChartClick(_yToPrice(endY));
-
-      // 터치 더블탭 — 마우스 dblclick과 동일하게 전체보기 복귀(더블클릭이 없는 터치용 대체 제스처)
-      if (e.pointerType === 'touch') {
-        const now = Date.now();
-        const near = _lastTapX != null && Math.hypot(endX - _lastTapX, endY - _lastTapY) < 25;
-        if (near && (now - _lastTapTime) < 350) {
-          _toggleFocus(_lwChart.timeScale().coordinateToLogical(endX));
-          _lastTapTime = 0; _lastTapX = null; _lastTapY = null;
-        } else {
-          _lastTapTime = now; _lastTapX = endX; _lastTapY = endY;
-        }
-      }
       return;
     }
 
