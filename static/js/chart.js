@@ -799,6 +799,44 @@ function _scheduleIndOverlay() {
   _indOverlayRaf = requestAnimationFrame(() => { _indOverlayRaf = 0; _redrawIndOverlay(); });
 }
 
+// 선 끝 이름표 (12-05 사용자 요청): 이동평균선 끝에 같은 색 숫자(5·20·60…), VWAP을 켜면 'VWAP'.
+// 마지막 봉 오른쪽 여백에 그리고, 가까운 선끼리는 위아래로 밀어 겹치지 않게. 끝이 화면 밖이면 그리지 않음
+function _drawLineEndLabels(ts, y) {
+  const items = _IND_MA.map(d => [d.id, d.period + '', d.color]);
+  items.push(['vwap', 'VWAP', '#0ea5e9']);
+  const paneW = ts.width(), labels = [];
+  for (const [id, text, color] of items) {
+    const sr = _indSeries[id];
+    if (!sr || !_activeInds.has(id)) continue;
+    const last = sr.dataByIndex(1e9, LightweightCharts.MismatchDirection.NearestLeft);
+    if (!last || last.value == null) continue;
+    const x = ts.timeToCoordinate(last.time), yy = y(last.value);
+    if (x == null || yy == null || x < 0 || x > paneW) continue;
+    labels.push({ text, color, x, y: yy });
+  }
+  if (!labels.length) return;
+  const ctx = _indCtx;
+  ctx.save();
+  ctx.font = 'bold 10px sans-serif';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  labels.sort((a, b) => a.y - b.y);
+  const GAP = 11;
+  for (let i = 1; i < labels.length; i++) {       // 위에서부터 겹치면 아래로 밀기
+    if (labels[i].y - labels[i - 1].y < GAP) labels[i].y = labels[i - 1].y + GAP;
+  }
+  for (const l of labels) {
+    const w = ctx.measureText(l.text).width;
+    const lx = Math.min(l.x + 4, paneW - w - 2);   // 여백이 좁으면(휴대폰 긴 기간) 가격 눈금 앞에서 멈춤
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(22,27,34,0.9)';        // 캔들 위에서도 읽히게 배경색 테두리
+    ctx.strokeText(l.text, lx, l.y);
+    ctx.fillStyle = l.color;
+    ctx.fillText(l.text, lx, l.y);
+  }
+  ctx.restore();
+}
+
 function _redrawIndOverlay() {
   if (!_indCtx || !_indCanvas) return;
   const dpr = window.devicePixelRatio || 1;
@@ -822,6 +860,8 @@ function _redrawIndOverlay() {
       _indCtx.closePath(); _indCtx.fill();
     }
   }
+
+  _drawLineEndLabels(ts, y);
 
   // 매물대: 화면에 보이는 봉의 가격 범위를 24칸으로 나눠 거래량 합 → 오른쪽에서 왼쪽으로 가로 막대
   if (_activeInds.has('vprof')) {
