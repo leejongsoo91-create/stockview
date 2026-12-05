@@ -168,7 +168,8 @@ def check_kr(mode: str, base: str) -> tuple[str, Check]:
             dl = []
         n_dart = len(dl) if isinstance(dl, list) else 0
         ch.add("DART 공시 오늘 수집", n_dart >= 5, f"분류된 공시 {n_dart}건")
-        # 11-26: 🎯 조건검색 (집 서버만 검색) — 아침 준비 08:00 전, 장중 5분 검색 70회↑(09:01~15:26 = 78회), 오류 0
+        # 11-26: 🎯 조건검색 (집 서버만 검색) — 아침 준비 08:00 전, 오류 0
+        # 12-06: 장중 검색 5분 → 2분 간격(09:01~15:19 ≈ 190회) → 기준 150회↑
         try:
             cs = get_json(f"{base}/api/cond-search")
         except Exception:
@@ -178,7 +179,7 @@ def check_kr(mode: str, base: str) -> tuple[str, Check]:
         ch.add("조건검색 아침 준비 08:00 전", bool(fin) and fin.strftime("%Y-%m-%d") == today and fin.hour < 8,
                f"{ld.get('state')} · 끝난 시각 {fin:%m-%d %H:%M}" if fin else f"{ld.get('state') or '응답 없음'}")
         ok_day = sc.get("day") == today
-        ch.add("조건검색 장중 검색 70회 이상", ok_day and (sc.get("n") or 0) >= 70,
+        ch.add("조건검색 장중 검색 150회 이상", ok_day and (sc.get("n") or 0) >= 150,
                f"장중 {sc.get('n') if ok_day else 0}회 · 시초가 {sc.get('n_gap') if ok_day else 0}회 · 예상체결 {sc.get('n_pre') if ok_day else 0}회 · 마지막 {sc.get('secs')}초")
         ch.add("조건검색 오류 없음", ok_day and not sc.get("errors"),
                f"오류 {sc.get('errors') if ok_day else '-'}건" + (f" · {sc.get('last_error')}" if sc.get("last_error") else ""))
@@ -193,7 +194,29 @@ def check_kr(mode: str, base: str) -> tuple[str, Check]:
             ch.add(f"{m} 오늘 투자자 순매수", lr.get("date") == today,
                    f"{lr.get('date')} 개인 {lr.get('individual', 0) / 1e8:+,.0f} · 외국인 {lr.get('foreign', 0) / 1e8:+,.0f} · "
                    f"기관 {lr.get('institution', 0) / 1e8:+,.0f}억 (장중 값 {n.get('time') or '-'})")
+    disk_check(ch, base)
     return "ok", ch
+
+
+def disk_check(ch: Check, base: str, data: dict | None = None) -> None:
+    """12-06: 집 서버 디스크 여유 + 조건검색 원자료 증가량 (국내 점검에서 한 번). data는 시험용(주면 API 호출 안 함)."""
+    try:
+        d = data if data is not None else get_json(f"{base}/api/sys-disk")
+        total, free = float(d["total"]), float(d["free"])
+    except Exception:
+        ch.add("집 서버 디스크 여유", False, "응답 없음 (/api/sys-disk)")
+        return
+    pct = free / total * 100 if total else 0
+    dirs = d.get("dirs") or {}
+    cond = float(dirs.get("cond_scans") or 0) + float(dirs.get("cond_bars") or 0)
+    days = int(d.get("cond_days") or 0)
+    txt = f"남은 용량 {free / 1e9:,.1f} GB ({pct:.0f}%) · 조건검색 원자료 {cond / 1e6:,.0f} MB"
+    if days > 0 and cond > 0:
+        avg = cond / days
+        txt += f" · 하루 평균 {avg / 1e6:,.1f} MB → 약 {free / avg:,.0f}일 뒤 가득"
+    if pct < 20:
+        txt = "⚠️ 20% 미만 · " + txt
+    ch.add("집 서버 디스크 여유", pct >= 10 and free >= 10e9, txt)
 
 
 # ── 미국 ──────────────────────────────────────────────────────────────────────

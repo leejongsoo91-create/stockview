@@ -31,7 +31,7 @@
 | `data_fetcher.py` (~3,590줄) | 공통 | 모든 외부 수집·파싱·신호 계산·음성 브리핑. `# ── 섹션명 ──` 헤더로 구분, **모듈 분리 금지** |
 | `kis.py` | KR | 한국투자증권 KIS Open API **조회 전용**(11-26) — 토큰 파일 캐시(`api/kis_token_real.json`), 초당 약 3건이라 0.35초 간격 줄 세우기. 공매도·신용잔고·투자자별. 주문 함수 없음 |
 | `paper.py` | KR | 💹 모의투자 가상계좌(11-26) — 세션·통합 주문(시간대 자동 `auto_session`)·호가 단위·체결 계산·회차·평가. `data/paper.sqlite`. 결정 009 |
-| `condsearch.py` | KR | 🎯 조건검색기(11-26) — 사용자 조건검색식 프리셋 12개(단타: 시가급등예상·시초가 갭상승·떡상이·떡상이 마이너스·오돌이·오돌이(중대장)·DayUp 오돌이·5분봉강지세력주 / 스윙: 역매공파1·역매공파224·스중필터링안정화·파캔장), 조건식(and/or) 해석, 참/거짓/모름 3단 거르기(시세+일봉 → 후보 네이버 1분봉 → 마지막 후보 KIS), 잡힌 기록·수익. `data/cond_daily.json.gz`(아침 일봉 요약)·`data/cond_hits.sqlite` |
+| `condsearch.py` | KR | 🎯 조건검색기(11-26) — 사용자 조건검색식 프리셋 12개(단타: 시가급등예상·시초가 갭상승·떡상이·떡상이 마이너스·오돌이·오돌이(중대장)·DayUp 오돌이·5분봉강지세력주 / 스윙: 역매공파1·역매공파224·스중필터링안정화·파캔장), 조건식(and/or) 해석, 참/거짓/모름 3단 거르기(시세+일봉 → 후보 네이버 1분봉 → 마지막 후보 KIS), 잡힌 기록·수익. `data/cond_daily.json.gz`(아침 일봉 요약)·`data/cond_hits.sqlite`(표 hits·**snaps**·**outcomes**) · 12-06 신호 분석 원자료(결정 012): `data/cond_scans/날짜.jsonl.gz`(검색마다 전체 결과)·`data/cond_bars/날짜.json.gz`(장 마감 뒤 1분봉 원본)·`data/cond_counts.json`(그날 검색 횟수, 재시작해도 이어 셈) |
 | `cache.py` | 공통 | Thread-Safe TTL 캐시 (stale-while-revalidate, 200회마다 방치 항목 정리) |
 | `templates/index.html` | 공통 | SPA 단일 HTML (10탭, 💹 모의투자 11-26) |
 | `static/js/main.js` | 공통 | 뷰 전환, 홈, 뉴스, 소켓, 공용 헬퍼(`signalBadgeHtml`, `makeNotesStore`, CSV 등) |
@@ -87,7 +87,8 @@
 | `refresh_dynamic_indices` | 1주 | |
 | `refresh_cond_*` 4개 공통 | — | **환경변수 `STOCKVIEW_COND=1`인 서버(집 서버, `stockview.service.d/cond.conf`)만 등록.** 끈 서버(작업 PC)의 `/api/cond-search`·`history`는 집 서버 결과를 받아 보여줌(`_home_json`, 5분 캐시, `from_home`) |
 | `refresh_cond_daily` | 평일 07:30 KST + 시작 200초 뒤(오늘 파일 없으면) | 🎯 조건검색용 국내 보통주 약 2,660종목 일봉 4년(야후)→최근 140봉+지수이평 시작값(5~600), 전 거래일 1분봉(네이버)→5분봉 OHLCV·분별 누적 거래량. 4개씩 병렬로 약 7~9분. `data/cond_daily.json.gz` |
-| `refresh_cond_scan` | 평일 09:01~15:26 5분마다 (정규장·개장일만) | 장중 프리셋 10개 검색. 후보만 네이버 오늘 1분봉(최대: 떡상이 500·나머지 300), 세력주 후보는 전 3거래일 5분봉(하루 한 번), 마지막 후보 프리셋당 40개까지 KIS(종목 상태 하루 한 번·체결강도·호가)·재무(네이버 연간+DART 이자, 하루 한 번). `cond_update` |
+| `refresh_cond_scan` | 평일 09:01~15:19 **2분마다**(12-06, 예전 5분) (정규장·개장일만) | 장중 프리셋 10개 검색. 검색마다 잡힌 종목·아깝게 빠진 종목(2차까지 간 후보, 프리셋당 30)·대조군(거래대금 상위 1,000 중 무작위 5)을 snaps·cond_scans에 기록, 잡힌 종목은 KIS 호가 간격·잔량도. 후보만 네이버 오늘 1분봉(최대: 떡상이 500·나머지 300), 세력주 후보는 전 3거래일 5분봉(하루 한 번), 마지막 후보 프리셋당 40개까지 KIS(종목 상태 하루 한 번·체결강도·호가)·재무(네이버 연간+DART 이자, 하루 한 번). `cond_update` |
+| `refresh_cond_close` | 평일 15:45 (개장일) | 12-06 신호 분석 — 그날 snaps 종목(최대 1,500) 네이버 1분봉을 2개씩 0.3초 간격으로 받아 `cond_bars/` 저장 + outcomes(다음 1분봉 시가 매수, 30분·1시간·마감 최대 상승·하락, 고정 +3/−1.5%·ATR ×1/−0.5 규칙, 수수료·세금 0.23% 차감, 상한가 근처 표시) |
 | `refresh_cond_nx` | 평일 08:03~08:48 5분마다 (개장일·KIS 키 있을 때) | 🎯 넥스트 프리마켓 검색(11-27) — 넥스트 종목만, 오늘 1분봉은 KIS 분봉 NX(네이버엔 08시대가 없음), 5분봉은 어제 정규장+어제 넥스트 애프터(`p5x`)+오늘 프리. 1분봉 받는 종목 최대 100 |
 | `refresh_cond_gap` | 평일 08:01~15:21 10분마다 | 시초가 갭상승 — 어제 5%↑ 종목의 오늘 첫 체결(넥스트 08:00 / 정규장 09:00, 네이버 1분봉) ≥ 어제 종가 +2% |
 | `refresh_cond_pre` | 평일 08:30~08:58 2분마다 | 시가급등예상 — KIS 예상체결 상승률 순위(코스피·코스닥 각 30, 예상 거래량 5만 주↑) |
@@ -103,7 +104,7 @@
 | 뉴스·공시 | `/api/news`(항목에 `category`, 번역됐으면 `title_ko`), `/api/news/translation`, `/api/reports`, `/api/stock-news/<ticker>`, `/api/kr-news/<code>`, `/api/kr-disclosures`, `/api/kr-investor/<code>`, `/api/kr-flow/<code>`(실시간 수급: KIS 프로그램 순매수·매수·매도 최근 30건을 받을 때마다 메모리에 모아 오늘 흐름 + 외국인·기관 가집계 + 외국계 창구 매수·매도(5초) + 시장 프로그램, 11-28. 소켓: 보내기 `flow_watch`, 받기 `flow_tick` — 웹소켓 서버만, 실시간 H0STPGM0이 조회값과 맞을 때) |
 | Brief·신호 | `/api/brief`, `/api/daily-signals`, `/api/volume-surges`, `/api/candle-patterns`, `/api/rsi-divergence`, `/api/52w-movers`, `/api/earnings-signals`, `/api/fear-greed`, `/api/voice-briefing`, `/api/voice-briefing/audio/<file>` |
 | 수급 | `/api/flow-stock/<ticker>`(미국), `/api/kr-flow/<code>`(국내 차트 아래 실시간 수급 창), `/api/kr-short/<code>`(국내, KIS 공매도·신용·투자자별, 6시간 캐시, 키 없는 서버는 집 서버 값) |
-| 조건검색 | `/api/cond-search`(프리셋·결과·준비 상태, 장 밖에 재시작했으면 `last_day`), `/api/cond-search/history?preset=&days=`(잡힌 기록·수익). 키움과 다를 수 있는 점: 과거 거래대금은 종가×거래량 근사, 일목 선행스팬은 25봉 전 계산값, 환기종목은 KIS `invt_caful_yn`으로 판정, 이자보상배율은 DART 영업이익 ÷ 현금흐름표 이자 지급, 재무 PER = 현재가 ÷ 최근 연간 EPS, 파라볼릭 SAR은 최근 140봉(5분봉은 3거래일)부터 계산 |
+| 조건검색 | `/api/cond-search`(프리셋·결과·준비 상태, 장 밖에 재시작했으면 `last_day`), `/api/cond-search/history?preset=&days=`(잡힌 기록·수익), **주인만**: `/api/cond-analysis/export?kind=snaps|outcomes(&from&to → CSV)|scans|bars(&day → gz)`, `/api/sys-disk`(디스크 여유·원자료 크기, 감시 CT 점검). 키움과 다를 수 있는 점: 과거 거래대금은 종가×거래량 근사, 일목 선행스팬은 25봉 전 계산값, 환기종목은 KIS `invt_caful_yn`으로 판정, 이자보상배율은 DART 영업이익 ÷ 현금흐름표 이자 지급, 재무 PER = 현재가 ÷ 최근 연간 EPS, 파라볼릭 SAR은 최근 140봉(5분봉은 3거래일)부터 계산 |
 | 모의투자 | `/api/paper/state`, `/api/paper/quote/<code>`, `/api/paper/rounds`, POST `/api/paper/order`(세션 생략 = 통합 주문 auto)·`cancel`·`reset`(헤더 `X-StockView: paper` 필수). quote에 `phase`(지금 장·끝나는 시각·안내). 소켓: 보내기 `paper_watch`, 받기 `paper_book`·`paper_tick`·`paper_fill`·`paper_acct`. 환경변수 `STOCKVIEW_KIS_WS=1`(웹소켓, 한 서버만), 시험용 `STOCKVIEW_PAPER_NOW`·`STOCKVIEW_PAPER_DB`. 조회 서버의 체결 계산은 `kis.recent_trades`(최근 체결 목록)에서 새로 난 체결만(`_pp_feed_trades`, 12-04) |
 | 캘린더 | `/api/earnings`, `/api/economic-calendar` |
 | 운영 | `/api/cache/status`, `/api/kis-status`(KIS 연속 실패·마지막 성공 — 자동 점검용, 토큰·키 없음, 관리자만) |

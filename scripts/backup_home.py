@@ -41,6 +41,8 @@ DATA = Path(os.environ.get("SV_DATA") or "/home/stockview/stockview/data")
 OUT = Path(os.environ.get("SV_BACKUP_OUT") or "/var/backups/stockview")
 # data/ 말고도 함께 묶을 폴더 — 로그인 페이지(Authelia) 설정·아이디·로그인 기록 (11-29, 결정 011). 없으면 건너뜀
 EXTRA = [Path(x) for x in (os.environ.get("SV_BACKUP_EXTRA") or "/etc/authelia:/var/lib/authelia").split(":") if x]
+# data/ 안 하위 폴더 중 같이 묶을 것 — 조건검색 원자료(12-06: 검색마다 결과·장 마감 뒤 1분봉 원본, 다시 받을 수 없음). 다른 하위 폴더는 제외
+SUBDIRS = ("cond_scans", "cond_bars")
 LOCAL_KEEP = 3
 MAX_AGE_H = 26          # 받은 묶음이 이보다 오래 전에 만들어졌으면 집 서버 make가 멈춘 것
 
@@ -63,6 +65,9 @@ def make() -> int:
         stage = Path(tmp) / "data"
         stage.mkdir()
         srcs = [(p, p.name) for p in sorted(DATA.iterdir())]
+        for sub in SUBDIRS:
+            if (DATA / sub).is_dir():
+                srcs += [(p, f"{sub}/{p.name}") for p in sorted((DATA / sub).iterdir())]
         for ex in EXTRA:
             if ex.is_dir():
                 srcs += [(p, "extra" + str(p)) for p in sorted(ex.rglob("*"))]
@@ -136,15 +141,24 @@ def verify(path: str, max_age_h: float | None = None) -> tuple[bool, str]:
                     notes.append(f"{f['name']} 표 {len(tabs)}·{rows:,}줄")
                 except Exception as e:
                     bad.append(f"{f['name']} 열기 실패 {e}")
-            elif p.suffix == ".json" or p.name.endswith(".json.gz"):
+            elif p.suffix == ".json" or p.name.endswith((".json.gz", ".jsonl.gz")):
                 try:
                     raw = p.read_bytes()
                     if p.name.endswith(".gz"):
                         import gzip
-                        raw = gzip.decompress(raw)
-                    json.loads(raw)
+                        raw = gzip.decompress(raw)       # 여러 번 덧붙인 gzip(jsonl.gz)도 한 번에 풀림
+                    if p.name.endswith(".jsonl.gz"):
+                        for line in raw.splitlines():
+                            if line.strip():
+                                json.loads(line)
+                    else:
+                        json.loads(raw)
                 except Exception as e:
                     bad.append(f"{f['name']} json 읽기 실패 {e}")
+        for sub in SUBDIRS:
+            n = sum(1 for f in man.get("files", []) if f["name"].startswith(sub + "/"))
+            if n:
+                notes.append(f"{sub}/ {n}개")
         age_h = (time.time() - man.get("ts", 0)) / 3600
         if max_age_h is not None and age_h > max_age_h:
             bad.append(f"묶음이 {age_h:.0f}시간 전 것 — 집 서버 make가 멈췄을 수 있음")

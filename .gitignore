@@ -69,6 +69,12 @@ data/paper.sqlite
 data/cond_daily.json.gz
 data/cond_daily.json.gz.tmp
 data/cond_hits.sqlite
+# 12-06 신호 분석 원자료 (결정 012) — 집 서버에만, 공개 저장소 금지
+data/cond_scans/
+data/cond_bars/
+data/cond_counts.json
+data/cond_counts.json.tmp
+data/cond_analysis.json
 
 # Codex용 규칙 사본 (11-18 자동 생성, 아직 안 씀 — 나중에 쓸 때 최신 CLAUDE.md로 다시 맞출 것)
 AGENTS.md

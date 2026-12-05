@@ -24,6 +24,7 @@ import gzip
 import json
 import logging
 import os
+import random
 import re
 import sqlite3
 import threading
@@ -42,6 +43,9 @@ KST = ZoneInfo("Asia/Seoul")
 _DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 DAILY_FILE = os.path.join(_DIR, "cond_daily.json.gz")
 HITS_DB = os.path.join(_DIR, "cond_hits.sqlite")
+COUNT_FILE = os.path.join(_DIR, "cond_counts.json")      # 그날 검색 횟수 — 서버를 다시 켜도 이어서 셈 (12-06, 12-03 거짓 ❌)
+SCANS_DIR = os.path.join(_DIR, "cond_scans")             # 검색마다 전체 결과 하루 한 파일 (12-06 신호 분석, 결정 012)
+BARS_DIR = os.path.join(_DIR, "cond_bars")               # 장 마감 뒤 잡힌·빠진·대조군 종목 1분봉 원본 (다시 못 받는 자료)
 
 WIN = 140                       # 계산에 쓰는 최근 일봉 수 (50봉 안 조건 + 일목 52+25봉)
 EMA_P = (5, 15, 20, 60, 112, 150, 224, 448, 500, 600)
@@ -931,7 +935,8 @@ def load_daily(universe: dict[str, tuple[str, str]], force: bool = False) -> Non
     with ThreadPoolExecutor(max_workers=4) as ex:
         list(ex.map(job, universe.items()))
     prev = max((r["t"][-1] for r in stocks.values()), default=None)
-    data = {"ver": FILE_VER, "loaded": today, "prev_day": prev, "stocks": stocks, "tickers": {c: tk for c, (tk, _n) in universe.items()}}
+    data = {"ver": FILE_VER, "loaded": today, "made": time.time(), "prev_day": prev, "stocks": stocks,
+            "tickers": {c: tk for c, (tk, _n) in universe.items()}}
     with _lock:
         DAILY.clear()
         DAILY.update(data)
@@ -964,7 +969,9 @@ def _read_file(today: str) -> bool:
     with _lock:
         DAILY.clear()
         DAILY.update(data)
-    LOAD.update(state="준비됨", done=len(data["stocks"]), total=len(data["stocks"]), finished=time.time())
+    # 끝난 시각 = 실제로 받아 둔 시각(파일 속 made, 옛 파일은 파일 시각) — 읽은 시각이 아님 (12-03 13:26 거짓 ❌)
+    made = data.get("made") or os.path.getmtime(DAILY_FILE)
+    LOAD.update(state="준비됨", done=len(data["stocks"]), total=len(data["stocks"]), finished=made)
     log.info(f"조건검색 일봉: 저장 파일 사용 ({len(data['stocks'])}종목)")
     return True
 
@@ -991,6 +998,19 @@ def _kis_status(code: str):
     return s
 
 
+def _book_feats(b: dict | None) -> dict:
+    """호가 → 매도잔량비율·1호가 간격(%)·5호가 금액(원) — 잡힌 순간 실제로 살 수 있었는지 (12-06 신호 분석)."""
+    if not b:
+        return {}
+    out = {"ask_ratio": (b["total_ask"] / b["total_bid"] * 100) if b.get("total_bid") else None}
+    if b.get("asks") and b.get("bids"):
+        a1, b1 = b["asks"][0][0], b["bids"][0][0]
+        out["spread_pct"] = round((a1 - b1) / b1 * 100, 3) if b1 else None
+        out["ask5_won"] = sum(p * q for p, q in b["asks"][:5])
+        out["bid5_won"] = sum(p * q for p, q in b["bids"][:5])
+    return out
+
+
 def _kis_fill(ctx: Ctx, needs, mkt: str = "J") -> None:
     """mkt: J = KRX 정규장, NX = 넥스트레이드(프리마켓 검색)."""
     k = {}
@@ -999,8 +1019,7 @@ def _kis_fill(ctx: Ctx, needs, mkt: str = "J") -> None:
     if "cttr" in needs:
         k["cttr"] = kis.strength(ctx.code, mkt)
     if "book" in needs:
-        b = kis.book(ctx.code, mkt)
-        k["ask_ratio"] = (b["total_ask"] / b["total_bid"] * 100) if b and b.get("total_bid") else None
+        k.update(_book_feats(kis.book(ctx.code, mkt)))
     ctx.k = k
 
 
@@ -1010,18 +1029,41 @@ SCAN = {"ts": None, "secs": None, "note": None, "running": False, "session": Non
         "day": None, "n": 0, "n_nx": 0, "n_gap": 0, "n_pre": 0, "errors": 0, "last_error": None}   # 그날 횟수·오류 (자동 점검용)
 
 
+_COUNT_KEYS = ("day", "n", "n_nx", "n_gap", "n_pre", "errors", "last_error")
+
+
+def _load_counts() -> None:
+    """서버를 다시 켜도 그날 검색 횟수를 이어서 센다 (12-03 낮 재시작으로 점검이 거짓 ❌)."""
+    try:
+        with open(COUNT_FILE, encoding="utf-8") as f:
+            c = json.load(f)
+    except (OSError, ValueError):
+        return
+    if c.get("day") == now_kst().strftime("%Y-%m-%d"):
+        SCAN.update({k: c[k] for k in _COUNT_KEYS if k in c})
+
+
 def _count(kind: str, err: Exception | None = None) -> None:
     today = now_kst().strftime("%Y-%m-%d")
+    if SCAN["day"] != today:
+        _load_counts()
     if SCAN["day"] != today:
         SCAN.update(day=today, n=0, n_nx=0, n_gap=0, n_pre=0, errors=0, last_error=None)
     SCAN[{"scan": "n", "nx": "n_nx", "gap": "n_gap", "pre": "n_pre"}[kind]] += 1
     if err is not None:
         SCAN["errors"] += 1
         SCAN["last_error"] = f"{now_kst():%H:%M} {kind}: {err}"
+    try:
+        tmp = COUNT_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({k: SCAN[k] for k in _COUNT_KEYS}, f)
+        os.replace(tmp, COUNT_FILE)
+    except OSError as e:
+        log.debug(f"조건검색 횟수 저장 실패: {e}")
 _minute_cache: dict = {}    # {code: (시각, 오늘 1분봉)}
 
 
-def _today_minutes(code: str, today: str, max_age: float = 200):
+def _today_minutes(code: str, today: str, max_age: float = 100):   # 12-06 2분 검색에 맞춰 200→100초
     hit = _minute_cache.get(code)
     if hit and time.time() - hit[0] < max_age:
         return hit[1]
@@ -1173,7 +1215,7 @@ def _m_rank(quotes: dict, codes, now_idx: int) -> set | None:
 
 
 def scan(quotes: dict, names: dict[str, str], nx: bool = False) -> None:
-    """장중 5분마다. quotes = 네이버 전 종목 시세 캐시, names = {code: 이름}.
+    """장중 2분마다(12-06, 예전 5분). quotes = 네이버 전 종목 시세 캐시, names = {code: 이름}.
     nx=True: 넥스트레이드 프리마켓(08:00~08:50) — 넥스트 거래 종목만, 오늘 1분봉은 KIS 넥스트레이드 분봉."""
     if SCAN["running"] or not loaded_today():
         return
@@ -1262,6 +1304,7 @@ def _scan(quotes, names, nx: bool = False):
             idx = min(rows[-1][0], 390)
             ctx.same_ratio = sum(r[5] for r in rows) / pc[idx] if pc[idx] else None
 
+    per = []    # 신호 분석 원자료 (12-06)
     for p in _INTRADAY:
         n1, keep = stage1[p["id"]]
         stage2 = [c for c in keep if mins.get(c) and eval_node(p["node"], vals(p, ctxs[c])) is not False]
@@ -1277,6 +1320,11 @@ def _scan(quotes, names, nx: bool = False):
             if eval_node(p["node"], v) is True:
                 final.append((code, v))
         hits = _record(p["id"], today, now, final, ctxs)
+        if not nx:
+            fc = {c for c, _v in final}
+            near = [(c, vals(p, ctxs[c])) for c in keep if mins.get(c) and c not in fc][:NEAR_CAP]
+            per.append((p, {"universe": len(codes), "stage1": n1, "stage2": len(stage2), "checked": checked,
+                            "final": len(final)}, final, near))
         notes = []
         if m_rank is None and p.get("mrank"):
             notes.append("전일 같은 시각 거래량 기록이 없어 M(증가율 상위 1,000)은 '모름'으로 판정")
@@ -1293,6 +1341,11 @@ def _scan(quotes, names, nx: bool = False):
                             "funnel": {"universe": len(codes), "stage1": n1, "stage2": len(stage2),
                                        "checked": checked, "final": len(final)},
                             "hits": hits, "notes": notes}
+    if per:
+        try:
+            _analysis_log(now, st, ctxs, quotes, per)
+        except Exception as e:      # 기록 실패가 검색을 막지 않게
+            log.warning(f"조건검색 분석 기록 실패: {e}")
     SCAN["note"] = None
     log.info(("조건검색(넥스트 프리) " if nx else "조건검색 ") + " · ".join(f"{p['alias']} {RESULTS[p['id']]['funnel']['final']}" for p in _INTRADAY)
              + f" (보통주 {len(codes)})")
@@ -1453,12 +1506,226 @@ def _scan_gap(quotes: dict, names: dict[str, str]) -> None:
     log.info(f"조건검색 시초가 갭상승 {len(final)} (어제 5%↑ {len(cands)})")
 
 
+# ── 신호 분석 원자료 (12-06 사용자 확정 계획, 결정 012) ─────────────────────────
+# 잡힌 순간의 상태(snaps) · 아깝게 빠진 종목(near) · 무작위 대조군(ctrl) · 검색마다 전체 결과(cond_scans/) ·
+# 장 마감 뒤 1분봉 원본(cond_bars/)과 반응(outcomes). 분석은 분석 담당(scripts/analysis/)이 한다.
+MARKET: dict = {}      # 검색 직전에 app이 채움 {"KOSPI": 등락률, "KOSDAQ": 등락률}
+CTRL_N = 5             # 검색마다 대조군(거래대금 상위 1,000 중 무작위) 종목 수
+NEAR_CAP = 30          # 프리셋마다 한 번에 기록하는 '아깝게 빠진 종목' 최대 수 (거래대금 순)
+BARS_CAP = 1500        # 장 마감 뒤 1분봉을 받는 최대 종목 수
+COST_PCT = 0.015 * 2 + 0.20      # 매수·매도 수수료 + 매도 세금 (paper.FEE_RATE·TAX_RATE와 같은 값)
+FIX_TP, FIX_SL = 3.0, -1.5       # 고정 익절·손절 % (규칙 시험 1)
+ATR_TP, ATR_SL = 1.0, -0.5       # 평소 움직임 폭(ATR14 %)의 배수 (규칙 시험 2)
+
+
+def _r(x, k=3):
+    return None if x is None else round(x, k)
+
+
+def _atr_pct(rec: dict, n: int = 14):
+    """어제까지 일봉으로 ATR14를 종가 대비 %로."""
+    h, l, c = rec["h"], rec["l"], rec["c"]
+    if len(c) < n + 1 or not c[-1]:
+        return None
+    trs = [max(h[i] - l[i], abs(h[i] - c[i - 1]), abs(l[i] - c[i - 1])) for i in range(len(c) - n, len(c))
+           if None not in (h[i], l[i], c[i - 1])]
+    return round(sum(trs) / len(trs) / c[-1] * 100, 3) if trs else None
+
+
+def _conds(v: dict) -> dict:
+    return {k: (None if x is None else int(bool(x))) for k, x in v.items()}
+
+
+def _feats(ctx: Ctx, rec: dict, hm: str) -> dict:
+    q, d = ctx.q, ctx.d
+    p = q.get("price")
+    vs = [x for x in rec["v"][-20:] if x]
+    avg_v = sum(vs) / len(vs) if vs else None
+
+    def gap(n):
+        try:
+            return _r(pct(p, d.e(n)))
+        except (TypeError, IndexError, ZeroDivisionError):
+            return None
+    f = {"hm": hm, "price": p, "chg": q.get("change_pct"), "value": q.get("value"), "volume": q.get("volume"),
+         "vol_x20": _r(q["volume"] / avg_v, 2) if q.get("volume") and avg_v else None,
+         "same_ratio": _r(ctx.same_ratio, 2), "prev_close": rec["c"][-1] if rec["c"] else None,
+         "ema5_gap": gap(5), "ema20_gap": gap(20), "ema60_gap": gap(60), "atr_pct": _atr_pct(rec)}
+    if ctx.m1:
+        vol = sum(r[5] for r in ctx.m1)
+        if vol:
+            f["vwap_gap"] = _r(pct(p, sum(r[4] * r[5] for r in ctx.m1) / vol))
+    for key in ("cttr", "ask_ratio", "spread_pct", "ask5_won", "bid5_won"):
+        x = ctx.kval(key)
+        if x is not None:
+            f[key] = _r(x) if isinstance(x, float) else x
+    for k, x in MARKET.items():
+        f["mkt_" + k] = x
+    return f
+
+
+def _ensure_book(ctx: Ctx) -> None:
+    """잡힌 종목은 호가 간격·잔량을 꼭 남긴다 (프리셋이 호가를 안 봤으면 한 번 더 KIS)."""
+    if not kis.enabled() or (ctx.k and "spread_pct" in ctx.k):
+        return
+    try:
+        ctx.k = {**(ctx.k or {}), **_book_feats(kis.book(ctx.code, "J"))}
+    except Exception as e:
+        log.debug(f"cond 호가 {ctx.code}: {e}")
+
+
+def _analysis_log(now: datetime, st: dict, ctxs: dict, quotes: dict, per: list) -> None:
+    """per = [(preset, funnel, final[(code, vals)], near[(code, vals)])] → snaps 표 + 그날 결과 파일 한 줄."""
+    day, hm = now.strftime("%Y-%m-%d"), now.strftime("%H:%M")
+    out, snaps = {}, []
+    final_codes = set()
+    for p, funnel, final, near in per:
+        hits_o, near_o = [], []
+        for code, v in final:
+            final_codes.add(code)
+            _ensure_book(ctxs[code])
+            f = _feats(ctxs[code], st[code], hm)
+            hits_o.append({"c": code, "cd": _conds(v), "f": f})
+            snaps.append((day, p["id"], code, "hit", hm, f["price"], json.dumps(_conds(v)), None, json.dumps(f)))
+        for code, v in near:
+            f = _feats(ctxs[code], st[code], hm)
+            fail = [k for k, x in v.items() if x is False]
+            near_o.append({"c": code, "fail": fail, "cd": _conds(v), "f": f})
+            snaps.append((day, p["id"], code, "near", hm, f["price"], json.dumps(_conds(v)), json.dumps(fail), json.dumps(f)))
+        out[p["id"]] = {"funnel": funnel, "hits": hits_o, "near": near_o}
+    pool = sorted((c for c in ctxs if c not in final_codes), key=lambda c: -(quotes[c].get("value") or 0))[:1000]
+    ctrl_o = []
+    for code in random.sample(pool, min(CTRL_N, len(pool))):
+        f = _feats(ctxs[code], st[code], hm)
+        ctrl_o.append({"c": code, "f": f})
+        snaps.append((day, "_ctrl", code, "ctrl", hm, f["price"], None, None, json.dumps(f)))
+    with _db() as con:
+        con.executemany("INSERT OR IGNORE INTO snaps (day, preset, code, kind, hm, price, conds, fail, feats) "
+                        "VALUES (?,?,?,?,?,?,?,?,?)", snaps)
+    os.makedirs(SCANS_DIR, exist_ok=True)
+    line = {"ts": int(time.time()), "hm": hm, "mkt": dict(MARKET), "presets": out, "ctrl": ctrl_o}
+    with gzip.open(os.path.join(SCANS_DIR, f"{day}.jsonl.gz"), "at", encoding="utf-8") as f:
+        f.write(json.dumps(line, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+
+def _rule(after: list, e: float, tp: float | None, sl: float | None):
+    """다음 1분봉 시가 e에 산 뒤 익절 tp% · 손절 sl%(음수) · 둘 다 아니면 마감. 같은 1분에 둘 다 닿으면 손절로(보수적).
+    → (수수료·세금 뺀 수익 %, 'tp'|'sl'|'close')"""
+    if tp is None or sl is None:
+        return None, None
+    for _m, _o, h, l, _c, _v in after:
+        if (l / e - 1) * 100 <= sl:
+            return round(sl - COST_PCT, 3), "sl"
+        if (h / e - 1) * 100 >= tp:
+            return round(tp - COST_PCT, 3), "tp"
+    return round((after[-1][4] / e - 1) * 100 - COST_PCT, 3), "close"
+
+
+def _outcome(bars: list, hm: str, atr: float | None, prev_close: float | None) -> dict | None:
+    t = int(hm[:2]) * 60 + int(hm[3:]) - 540
+    after = [b for b in bars if b[0] > t]
+    if not after:
+        return None
+    e = after[0][1]
+    if not e:
+        return None
+    m0 = after[0][0]
+
+    def ext(n=None):
+        seg = after if n is None else [b for b in after if b[0] < m0 + n]
+        return _r((max(b[2] for b in seg) / e - 1) * 100), _r((min(b[3] for b in seg) / e - 1) * 100)
+    before = sum(b[5] for b in bars if t - 30 < b[0] <= t)
+    after30 = sum(b[5] for b in after if b[0] < m0 + 30)
+    fix_ret, fix_exit = _rule(after, e, FIX_TP, FIX_SL)
+    atr_ret, atr_exit = _rule(after, e, atr * ATR_TP if atr else None, atr * ATR_SL if atr else None)
+    (mfe30, mae30), (mfe60, mae60), (mfe_c, mae_c) = ext(30), ext(60), ext()
+    return {"entry_hm": f"{(540 + m0) // 60:02d}:{(540 + m0) % 60:02d}", "entry": e,
+            "limit_up": int(bool(prev_close and e >= prev_close * 1.295)),
+            "mfe30": mfe30, "mae30": mae30, "mfe60": mfe60, "mae60": mae60, "mfe_c": mfe_c, "mae_c": mae_c,
+            "close_ret": _r((after[-1][4] / e - 1) * 100 - COST_PCT), "fix_ret": fix_ret, "fix_exit": fix_exit,
+            "atr_pct": atr, "atr_ret": atr_ret, "atr_exit": atr_exit,
+            "vol_after": _r(after30 / before, 2) if before else None}
+
+
+_OUT_COLS = ("entry_hm", "entry", "limit_up", "mfe30", "mae30", "mfe60", "mae60", "mfe_c", "mae_c", "close_ret",
+             "fix_ret", "fix_exit", "atr_pct", "atr_ret", "atr_exit", "vol_after")
+
+
+def collect_after_close(day: str | None = None) -> dict:
+    """장 마감 뒤(평일 15:45) 그날 기록된 종목의 1분봉 원본을 받아 저장하고 반응을 계산한다."""
+    day = day or now_kst().strftime("%Y-%m-%d")
+    with _db() as con:
+        rows = con.execute("SELECT preset, code, kind, hm, feats FROM snaps WHERE day=?", (day,)).fetchall()
+    codes = sorted({r[1] for r in rows})[:BARS_CAP]
+
+    def job(code):
+        try:
+            b = _minutes(code, day)
+        except Exception as e:
+            log.debug(f"cond 마감 1분봉 {code}: {e}")
+            b = None
+        time.sleep(0.3)
+        return code, b
+    bars = {}
+    with ThreadPoolExecutor(max_workers=2) as ex:     # 장 마감 뒤라도 같은 집 인터넷 — 천천히
+        for code, b in ex.map(job, codes):
+            if b:
+                bars[code] = b
+    os.makedirs(BARS_DIR, exist_ok=True)
+    tmp = os.path.join(BARS_DIR, f"{day}.json.gz.tmp")
+    with gzip.open(tmp, "wt", encoding="utf-8") as f:
+        json.dump(bars, f, separators=(",", ":"))
+    os.replace(tmp, os.path.join(BARS_DIR, f"{day}.json.gz"))
+    n = 0
+    with _db() as con:
+        for pid, code, kind, hm, feats in rows:
+            b = bars.get(code)
+            if not b:
+                continue
+            fd = json.loads(feats or "{}")
+            o = _outcome(b, hm, fd.get("atr_pct"), fd.get("prev_close"))
+            if not o:
+                continue
+            con.execute(f"INSERT OR REPLACE INTO outcomes (day, preset, code, kind, {', '.join(_OUT_COLS)}) "
+                        f"VALUES (?,?,?,?,{','.join('?' * len(_OUT_COLS))})", (day, pid, code, kind, *[o[k] for k in _OUT_COLS]))
+            n += 1
+    res = {"day": day, "codes": len(codes), "bars": len(bars), "outcomes": n, "snaps": len(rows)}
+    log.info(f"조건검색 마감 반응: {res}")
+    return res
+
+
+def disk_info() -> dict:
+    """집 서버 디스크 여유 + 조건검색 원자료 크기 (자동 점검용, 12-06)."""
+    import shutil
+
+    def size(d):
+        tot = 0
+        for root, _dirs, files in os.walk(d):
+            for x in files:
+                try:
+                    tot += os.path.getsize(os.path.join(root, x))
+                except OSError:
+                    pass
+        return tot
+    du = shutil.disk_usage(_DIR)
+    days = len([x for x in os.listdir(BARS_DIR) if x.endswith(".json.gz")]) if os.path.isdir(BARS_DIR) else 0
+    return {"total": du.total, "free": du.free, "used_pct": round(du.used / du.total * 100, 1),
+            "dirs": {"data": size(_DIR), "cond_scans": size(SCANS_DIR), "cond_bars": size(BARS_DIR)}, "cond_days": days}
+
+
 # ── 잡힌 기록 ──────────────────────────────────────────────────────────────
 def _db():
     con = sqlite3.connect(HITS_DB, timeout=10)
     con.execute("""CREATE TABLE IF NOT EXISTS hits (day TEXT, preset TEXT, code TEXT, name TEXT,
         first_hm TEXT, first_price REAL, last_hm TEXT, last_price REAL, scans INTEGER DEFAULT 1,
         close REAL, r1 REAL, r3 REAL, r5 REAL, PRIMARY KEY (day, preset, code))""")
+    # 12-06 신호 분석: 잡힌 순간 상태(hit) · 아깝게 빠진 종목(near) · 대조군(ctrl, preset '_ctrl') — 처음 한 번만
+    con.execute("""CREATE TABLE IF NOT EXISTS snaps (day TEXT, preset TEXT, code TEXT, kind TEXT, hm TEXT, price REAL,
+        conds TEXT, fail TEXT, feats TEXT, PRIMARY KEY (day, preset, code, kind))""")
+    con.execute("""CREATE TABLE IF NOT EXISTS outcomes (day TEXT, preset TEXT, code TEXT, kind TEXT, entry_hm TEXT, entry REAL,
+        limit_up INTEGER, mfe30 REAL, mae30 REAL, mfe60 REAL, mae60 REAL, mfe_c REAL, mae_c REAL, close_ret REAL,
+        fix_ret REAL, fix_exit TEXT, atr_pct REAL, atr_ret REAL, atr_exit TEXT, vol_after REAL,
+        PRIMARY KEY (day, preset, code, kind))""")
     return con
 
 
@@ -1539,3 +1806,6 @@ def state() -> dict:
     return {"presets": presets_public(), "results": RESULTS, "scan": SCAN, "load": LOAD,
             "loaded": loaded_today(), "prev_day": DAILY.get("prev_day"),
             "last_day": None if RESULTS else last_day_hits()}
+
+
+_load_counts()   # 서버를 켤 때 그날 횟수 이어받기

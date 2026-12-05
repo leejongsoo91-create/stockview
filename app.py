@@ -216,7 +216,7 @@ def _access_gate():
         return jsonify({"error": "관리자 전용"}), 403
 
 
-_OWNER_ONLY = ("/api/paper/", "/api/kis-status")          # 손님 금지 — 모의투자(12-03 뒤 사람별 계좌로 바꿀 때 뺀다)
+_OWNER_ONLY = ("/api/paper/", "/api/kis-status", "/api/cond-analysis/", "/api/sys-disk")          # 손님 금지 — 모의투자(12-03 뒤 사람별 계좌로 바꿀 때 뺀다)
 _owner_sids: set = set()                # 관리자 화면의 실시간 연결 — 모의투자 체결·계좌 알림은 여기로만
 
 
@@ -1384,8 +1384,20 @@ def refresh_cond_scan():
     quotes = cache.get("kr_quotes") or {}
     if len(quotes) < 2500:
         return
+    cs.MARKET.clear()      # 신호 분석: 잡힌 순간의 시장 흐름 (12-06)
+    cs.MARKET.update({i["name"]: i.get("change_pct") for i in (cache.get("indices") or []) if i.get("name") in ("KOSPI", "KOSDAQ")})
     cs.scan(quotes, _cond_names())
     _emit_queue.put(("cond_update", {"ts": cs.SCAN["ts"]}))
+
+
+def refresh_cond_close():
+    """평일 15:45 — 그날 잡힌·빠진·대조군 종목 1분봉 원본 저장 + 장중 반응 계산 (12-06 신호 분석, 결정 012)."""
+    if paper.now_kst().weekday() >= 5 or not _pp_open_day():
+        return
+    try:
+        cs.collect_after_close()
+    except Exception as e:
+        log.warning(f"조건검색 마감 반응 실패: {e}")
 
 
 def refresh_cond_nx():
@@ -1766,7 +1778,9 @@ _scheduler.add_job(refresh_daily_signals,   "interval", hours=24,   id="daily_si
 if _COND_ON:
     _scheduler.add_job(refresh_cond_daily, "cron", day_of_week="mon-fri", hour=7, minute=30, timezone="Asia/Seoul", id="cond_daily")
     _scheduler.add_job(refresh_cond_gap,   "cron", day_of_week="mon-fri", hour="8-15", minute="1-51/10", timezone="Asia/Seoul", id="cond_gap")
-    _scheduler.add_job(refresh_cond_scan,  "cron", day_of_week="mon-fri", hour="9-15", minute="1-56/5", timezone="Asia/Seoul", id="cond_scan")
+    # 12-06: 5분 → 2분 (분봉 재사용 100초, 한 번 약 57초라 1분은 겹침 — 결정 012)
+    _scheduler.add_job(refresh_cond_scan,  "cron", day_of_week="mon-fri", hour="9-15", minute="1-59/2", timezone="Asia/Seoul", id="cond_scan")
+    _scheduler.add_job(refresh_cond_close, "cron", day_of_week="mon-fri", hour=15, minute=45, timezone="Asia/Seoul", id="cond_close")
     _scheduler.add_job(refresh_cond_nx,    "cron", day_of_week="mon-fri", hour=8, minute="3-48/5", timezone="Asia/Seoul", id="cond_nx")
     _scheduler.add_job(refresh_cond_pre,   "cron", day_of_week="mon-fri", hour=8, minute="30-58/2", timezone="Asia/Seoul", id="cond_pre")
 if VOICE_BRIEFING_ENABLED:
@@ -2942,6 +2956,48 @@ def cond_search_history_api():
         if d is not None:
             return jsonify(d)
     return jsonify(cs.history(preset, days))
+
+
+_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+@app.route("/api/cond-analysis/export")
+def cond_analysis_export_api():
+    """신호 분석 원자료 내려받기 (주인만, 12-06 결정 012).
+    kind=snaps|outcomes → CSV (from·to 날짜, 없으면 전부) · kind=scans|bars&day=YYYY-MM-DD → 그날 원본 gz."""
+    kind = request.args.get("kind", "")
+    if kind in ("scans", "bars"):
+        day = request.args.get("day", "")
+        if not _DAY_RE.match(day):
+            return jsonify({"error": "day=YYYY-MM-DD"}), 400
+        d, name = (cs.SCANS_DIR, f"{day}.jsonl.gz") if kind == "scans" else (cs.BARS_DIR, f"{day}.json.gz")
+        if not os.path.isfile(os.path.join(d, name)):
+            return jsonify({"error": "없음"}), 404
+        return send_from_directory(d, name, as_attachment=True, mimetype="application/gzip")
+    if kind not in ("snaps", "outcomes"):
+        return jsonify({"error": "kind=snaps|outcomes|scans|bars"}), 400
+    lo, hi = request.args.get("from", "0000-00-00"), request.args.get("to", "9999-99-99")
+    if not (_DAY_RE.match(lo) or lo == "0000-00-00") or not (_DAY_RE.match(hi) or hi == "9999-99-99"):
+        return jsonify({"error": "from·to=YYYY-MM-DD"}), 400
+    import csv
+    import io
+    with cs._db() as con:
+        cur = con.execute(f"SELECT * FROM {kind} WHERE day BETWEEN ? AND ? ORDER BY day, preset, code", (lo, hi))
+        cols = [c[0] for c in cur.description]
+        rows = cur.fetchall()
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(cols)
+    w.writerows(rows)
+    resp = app.response_class("\ufeff" + buf.getvalue(), mimetype="text/csv; charset=utf-8")
+    resp.headers["Content-Disposition"] = f"attachment; filename=cond_{kind}_{lo[:10]}_{hi[:10]}.csv"
+    return resp
+
+
+@app.route("/api/sys-disk")
+def sys_disk_api():
+    """디스크 여유 + 조건검색 원자료 크기 (주인만, 감시 CT 자동 점검이 읽음 — 12-06)."""
+    return jsonify(cs.disk_info())
 
 
 def _macro_item(hist: list, freq: str, yoy: bool = False) -> dict:

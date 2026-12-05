@@ -38,3 +38,9 @@ Proxmox 웹 화면 → CT monitor → 콘솔(root):
 5. 실패 알림이 휴대폰에 오는지(실제 백업·기록은 안 건드림): `SV_BACKUP_SSH=x@127.0.0.1 SV_BACKUP_DIR=/tmp/svtest SV_CHECK_LOG=/tmp/none python3 /opt/sv-backup/backup_home.py pull --telegram`
 6. 가장 최근 실제 묶음 검사(줄 수만 나옴): `python3 /opt/sv-backup/backup_home.py verify "$(ls -t /var/lib/sv-backup/stockview-*.tar.gz | head -1)"` → 개발 CT의 `ssh sv-home data-check` 줄 수와 비교
 되돌리기: `cat /opt/sv-backup/backup_home.py.prev > /opt/sv-backup/backup_home.py`
+
+## 디스크 점검 · 조건검색 원자료 백업 (12-06)
+- `server_check.py` 국내 점검(프리·마감)에 **"집 서버 디스크 여유"** 추가 — 집 서버 `/api/sys-disk`(주인 전용)로 남은 용량·조건검색 원자료 크기·하루 평균을 보고, 남은 용량이 10% 또는 10GB 아래면 ❌(텔레그램), 20% 아래면 ⚠️ 표시. 조건검색 장중 검색 기준은 2분 간격에 맞춰 150회 이상.
+  → 감시 CT 반영: 푸시 뒤 개발 CT에서 `ssh sv-monitor update-check` (점검 파일만 바뀜).
+- `backup_home.py`가 `data/cond_scans/`·`data/cond_bars/` 하위 폴더도 묶는다(다른 하위 폴더는 제외), `verify`는 `.jsonl.gz`도 줄마다 읽어 본다.
+  집 서버 `make`는 저장소 파일을 쓰므로 반영(`ssh sv-home deploy`)만 하면 된다. 감시 CT의 `pull`·`verify` 사본은 위 "백업 결과를 점검 기록에 남기기" 2~4번과 같은 방법으로 새 커밋 파일로 바꾼다(안 바꿔도 받기는 되고, 하위 폴더 `.jsonl.gz` 검사만 빠짐).
