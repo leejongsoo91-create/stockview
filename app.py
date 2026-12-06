@@ -216,7 +216,7 @@ def _access_gate():
         return jsonify({"error": "관리자 전용"}), 403
 
 
-_OWNER_ONLY = ("/api/paper/", "/api/kis-status", "/api/cond-analysis/", "/api/sys-disk", "/api/daily-report-push", "/api/daily-report-raw")          # 손님 금지 — 모의투자(12-03 뒤 사람별 계좌로 바꿀 때 뺀다)
+_OWNER_ONLY = ("/api/paper/", "/api/kis-status", "/api/cond-analysis/", "/api/sys-disk", "/api/daily-report-push", "/api/daily-report-raw", "/api/analysis-push", "/api/analysis-archive")          # 손님 금지 — 모의투자(12-03 뒤 사람별 계좌로 바꿀 때 뺀다)
 _owner_sids: set = set()                # 관리자 화면의 실시간 연결 — 모의투자 체결·계좌 알림은 여기로만
 
 
@@ -3330,7 +3330,7 @@ _DR_RAW_NAME = re.compile(r"^[\w.\-]{1,80}$")
 _DR_STAMP = re.compile(r"^\d{8}-\d{6}$")
 
 
-def _dr_save_raw(rid: str, files: dict):
+def _dr_save_raw(rid: str, files: dict, base_dir: str = ""):
     if not isinstance(files, dict) or len(files) > 40:
         return jsonify({"error": "raw_files는 {파일 이름: 글} 40개 이하"}), 400
     total = 0
@@ -3342,7 +3342,7 @@ def _dr_save_raw(rid: str, files: dict):
         return jsonify({"error": "원본이 너무 큼(8MB 초과)"}), 413
     from zoneinfo import ZoneInfo
     stamp = datetime.now(ZoneInfo("Asia/Seoul")).strftime("%Y%m%d-%H%M%S")
-    d = os.path.join(DAILY_REPORT_RAW_DIR, rid, stamp)
+    d = os.path.join(base_dir or DAILY_REPORT_RAW_DIR, rid, stamp) if rid else os.path.join(base_dir, stamp)
     os.makedirs(d, exist_ok=True)
     for name, text in files.items():
         with open(os.path.join(d, name), "w", encoding="utf-8") as f:
@@ -3373,6 +3373,48 @@ def daily_report_raw_file_api(rid: str, stamp: str, name: str):
     if not (_DR_ID_RE.match(rid) and _DR_STAMP.match(stamp) and _DR_RAW_NAME.match(name)) or name.startswith("."):
         return jsonify({"error": "잘못된 경로"}), 400
     d = os.path.join(DAILY_REPORT_RAW_DIR, rid, stamp)
+    if not os.path.isfile(os.path.join(d, name)):
+        return jsonify({"error": "없음"}), 404
+    return send_from_directory(d, name, mimetype="application/json" if name.endswith(".json") else "text/plain; charset=utf-8")
+
+
+# 분석 결과 모으기 (12-06 사용자 "분석 자료도 한 곳에") — 개발 서버의 백테스트·팩터 검증 결과·보고서(작은 글 파일)를
+# scripts/push_analysis.py가 올리면 data/analysis_archive/<올린 시각>/ 에 판마다 남긴다. 백업 묶음에 함께 들어가 집 밖까지 간다.
+ANALYSIS_ARCHIVE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "analysis_archive")
+
+
+@app.route("/api/analysis-push", methods=["POST"])
+def analysis_push_api():
+    """분석 결과 올리기 — 관리자만. body {files: {파일 이름: 글}}"""
+    files = (request.get_json(silent=True) or {}).get("files") or {}
+    if not files:
+        return jsonify({"error": "files가 비어 있음"}), 400
+    saved = _dr_save_raw("", files, ANALYSIS_ARCHIVE_DIR)
+    if isinstance(saved, tuple):
+        return saved
+    return jsonify({"ok": True, **saved})
+
+
+@app.route("/api/analysis-archive")
+@app.route("/api/analysis-archive/<stamp>")
+def analysis_archive_list_api(stamp: str = ""):
+    """모은 분석 결과 — 관리자만. 시각 없이 부르면 판 목록, 시각을 주면 파일 목록."""
+    if not os.path.isdir(ANALYSIS_ARCHIVE_DIR):
+        return jsonify([])
+    if not stamp:
+        return jsonify([{"stamp": st, "files": len(os.listdir(os.path.join(ANALYSIS_ARCHIVE_DIR, st)))}
+                        for st in sorted(os.listdir(ANALYSIS_ARCHIVE_DIR), reverse=True) if _DR_STAMP.match(st)])
+    d = os.path.join(ANALYSIS_ARCHIVE_DIR, stamp)
+    if not _DR_STAMP.match(stamp) or not os.path.isdir(d):
+        return jsonify({"error": "없음"}), 404
+    return jsonify([{"name": n, "bytes": os.path.getsize(os.path.join(d, n))} for n in sorted(os.listdir(d))])
+
+
+@app.route("/api/analysis-archive/<stamp>/<name>")
+def analysis_archive_file_api(stamp: str, name: str):
+    if not (_DR_STAMP.match(stamp) and _DR_RAW_NAME.match(name)) or name.startswith("."):
+        return jsonify({"error": "잘못된 경로"}), 400
+    d = os.path.join(ANALYSIS_ARCHIVE_DIR, stamp)
     if not os.path.isfile(os.path.join(d, name)):
         return jsonify({"error": "없음"}), 404
     return send_from_directory(d, name, mimetype="application/json" if name.endswith(".json") else "text/plain; charset=utf-8")

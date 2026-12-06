@@ -5,6 +5,8 @@
   send     집 서버: 가장 최근 묶음을 표준 출력으로 — 감시 CT 전용 SSH 키의 강제 명령(이 명령밖에 못 씀).
   pull     감시 CT(root, 매일 05:40 타이머): SSH로 받아 → 검사(verify) → /var/lib/sv-backup/에 날짜 이름으로, 14일 지난 것 삭제.
            --telegram이면 실패할 때 텔레그램(/etc/sv-check/env의 봇 — 자동 점검과 같은 봇).
+  offsite  감시 CT(root, pull 뒤 06:10 타이머): 검사 통과한 오늘 묶음을 rclone으로 집 밖(구글 드라이브, rclone crypt로 암호화)에 올림 (12-06)
+           → 올라갔는지 목록으로 확인 → SV_OFFSITE_KEEP일(기본 30) 지난 것 삭제 → 점검 기록(mode offsite) + 실패하면 텔레그램.
   verify   묶음 하나를 임시 폴더에 풀어 sqlite 무결성(integrity_check)·표별 줄 수, json 읽기, MANIFEST 시각 확인 = 되살리기 시험.
 
 API 키(api/)는 넣지 않는다 — 작업 PC에 원본이 있고, 키를 여러 곳에 흩어 두지 않기 위해.
@@ -19,6 +21,8 @@ API 키(api/)는 넣지 않는다 — 작업 PC에 원본이 있고, 키를 여�
   SV_BACKUP_SSH   집 서버 백업 계정 (예: svbackup@<집 서버 IP>)     SV_BACKUP_KEY  SSH 키 (기본 /etc/sv-backup/id_ed25519)
   SV_CHECK_LOG    점검 기록 (기본 /var/lib/sv-check/results.jsonl — 결과를 한 줄 덧붙임, 12-02)
   SV_BACKUP_DIR   받은 묶음 위치 (기본 /var/lib/sv-backup)          SV_BACKUP_KEEP 보관 일수 (기본 14)
+  SV_OFFSITE_REMOTE  rclone 보관처 (예: gcrypt:stockview — 암호화 remote. 없으면 offsite는 실패로 기록)
+  SV_OFFSITE_KEEP    집 밖 보관 일수 (기본 30)                         SV_RCLONE_CONFIG rclone 설정 (기본 /etc/sv-backup/rclone.conf)
 """
 import io
 import json
@@ -41,8 +45,9 @@ DATA = Path(os.environ.get("SV_DATA") or "/home/stockview/stockview/data")
 OUT = Path(os.environ.get("SV_BACKUP_OUT") or "/var/backups/stockview")
 # data/ 말고도 함께 묶을 폴더 — 로그인 페이지(Authelia) 설정·아이디·로그인 기록 (11-29, 결정 011). 없으면 건너뜀
 EXTRA = [Path(x) for x in (os.environ.get("SV_BACKUP_EXTRA") or "/etc/authelia:/var/lib/authelia").split(":") if x]
-# data/ 안 하위 폴더 중 같이 묶을 것 — 조건검색 원자료(12-06: 검색마다 결과·장 마감 뒤 1분봉 원본, 다시 받을 수 없음). 다른 하위 폴더는 제외
-SUBDIRS = ("cond_scans", "cond_bars")
+# data/ 안 하위 폴더 중 같이 묶을 것(안쪽 폴더까지 전부) — 12-06 daily_reports(리포트·작업 원본 raw/)·analysis_archive(분석 결과) 추가.
+# 조건검색 원자료(12-06: 검색마다 결과·장 마감 뒤 1분봉 원본, 다시 받을 수 없음). 다른 하위 폴더는 제외
+SUBDIRS = ("cond_scans", "cond_bars", "daily_reports", "analysis_archive")
 LOCAL_KEEP = 3
 MAX_AGE_H = 26          # 받은 묶음이 이보다 오래 전에 만들어졌으면 집 서버 make가 멈춘 것
 
@@ -67,7 +72,7 @@ def make() -> int:
         srcs = [(p, p.name) for p in sorted(DATA.iterdir())]
         for sub in SUBDIRS:
             if (DATA / sub).is_dir():
-                srcs += [(p, f"{sub}/{p.name}") for p in sorted((DATA / sub).iterdir())]
+                srcs += [(p, f"{sub}/{p.relative_to(DATA / sub).as_posix()}") for p in sorted((DATA / sub).rglob("*"))]
         for ex in EXTRA:
             if ex.is_dir():
                 srcs += [(p, "extra" + str(p)) for p in sorted(ex.rglob("*"))]
@@ -185,13 +190,13 @@ def telegram(text: str):
         print(f"텔레그램 실패: {e}", file=sys.stderr)
 
 
-def record(ok: bool, msg: str):
+def record(ok: bool, msg: str, mode: str = "backup", label: str = "데이터 백업", head: str = "받기·검사 정상 — "):
     """결과를 자동 점검 기록에 한 줄 — 개발 서버 '불러오기'가 보고, 기록이 끊기면 감시 CT가 멈춘 것을 안다 (12-02).
     파일을 새로 만들지 않는다 — sv-check 서비스(DynamicUser) 소유라 root가 만들면 점검이 못 쓴다."""
     p = Path(os.environ.get("SV_CHECK_LOG") or "/var/lib/sv-check/results.jsonl")
     msg = " ".join(msg.split())      # 줄바꿈이 있으면 보고 표가 깨짐
-    rec = {"ts": datetime.now(KST).isoformat(timespec="seconds"), "mode": "backup", "status": "ok" if ok else "fail",
-           "summary": ("받기·검사 정상 — " if ok else "") + msg[:300], "items": [{"name": "데이터 백업", "ok": ok, "detail": msg[:300]}]}
+    rec = {"ts": datetime.now(KST).isoformat(timespec="seconds"), "mode": mode, "status": "ok" if ok else "fail",
+           "summary": (head if ok else "") + msg[:300], "items": [{"name": label, "ok": ok, "detail": msg[:300]}]}
     try:
         if not p.is_file():
             raise FileNotFoundError(p)
@@ -241,6 +246,56 @@ def pull(tg: bool) -> int:
     return 0 if ok else 1
 
 
+def _rclone(args: list, timeout: int = 900) -> subprocess.CompletedProcess:
+    cfg = os.environ.get("SV_RCLONE_CONFIG") or "/etc/sv-backup/rclone.conf"
+    return subprocess.run(["rclone", "--config", cfg, *args], capture_output=True, text=True, timeout=timeout)
+
+
+def offsite(tg: bool) -> int:
+    """검사 통과한 오늘 묶음을 집 밖으로 (12-06 사용자 "구글 드라이브 먼저"). 같은 PC 안의 원본·감시 CT 사본이 같이 사라지는 경우 대비."""
+    dest = Path(os.environ.get("SV_BACKUP_DIR") or "/var/lib/sv-backup")
+    remote = (os.environ.get("SV_OFFSITE_REMOTE") or "").rstrip("/")
+    keep = int(os.environ.get("SV_OFFSITE_KEEP") or 30)
+    ok, msg = False, ""
+    try:
+        if not remote:
+            raise RuntimeError("SV_OFFSITE_REMOTE 없음 (/etc/sv-backup/env)")
+        arcs = sorted(dest.glob("stockview-*.tar.gz"))
+        if not arcs:
+            raise RuntimeError("감시 CT에 받은 묶음이 없음 — pull이 먼저 성공해야 함")
+        arc = arcs[-1]
+        age_h = (time.time() - arc.stat().st_mtime) / 3600
+        if age_h > MAX_AGE_H:
+            raise RuntimeError(f"가장 최근 묶음이 {age_h:.0f}시간 전 것({arc.name}) — 오늘 pull이 실패했을 수 있음")
+        r = _rclone(["copyto", str(arc), f"{remote}/{arc.name}"])
+        if r.returncode != 0:
+            raise RuntimeError(f"올리기 실패: {(r.stderr or r.stdout).strip()[-200:]}")
+        r = _rclone(["lsjson", remote], timeout=120)
+        if r.returncode != 0:
+            raise RuntimeError(f"목록 확인 실패: {(r.stderr or r.stdout).strip()[-200:]}")
+        listing = {x["Name"]: x for x in json.loads(r.stdout or "[]")}
+        if arc.name not in listing:
+            raise RuntimeError("올렸는데 목록에 없음")
+        r = _rclone(["delete", remote, "--min-age", f"{keep}d", "--include", "stockview-*.tar.gz"], timeout=300)
+        if r.returncode != 0:
+            print(f"오래된 것 지우기 실패(백업은 됨): {r.stderr.strip()[-200:]}", file=sys.stderr)
+        n = sum(1 for k in listing if k.startswith("stockview-"))
+        ok, msg = True, f"{arc.name} {arc.stat().st_size / 1e6:.1f}MB 올림 · 집 밖 보관 {n}개 (최근 {keep}일)"
+    except Exception as e:
+        msg = f"{type(e).__name__}: {e}"
+    line = f"{'✅' if ok else '❌'} [StockView 집 밖 백업] {datetime.now(KST):%m-%d %H:%M} {msg}"
+    print(line)
+    try:
+        with open(dest / "offsite.log", "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+    record(ok, msg, mode="offsite", label="집 밖 백업", head="집 밖 올리기 정상 — ")
+    if tg and not ok:
+        telegram(line)
+    return 0 if ok else 1
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "make":
@@ -249,6 +304,8 @@ if __name__ == "__main__":
         sys.exit(send())
     if cmd == "pull":
         sys.exit(pull("--telegram" in sys.argv))
+    if cmd == "offsite":
+        sys.exit(offsite("--telegram" in sys.argv))
     if cmd == "verify" and len(sys.argv) > 2:
         good, text = verify(sys.argv[2])
         print(("✅ " if good else "❌ ") + text)

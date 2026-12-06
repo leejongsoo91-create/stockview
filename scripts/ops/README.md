@@ -44,3 +44,44 @@ Proxmox 웹 화면 → CT monitor → 콘솔(root):
   → 감시 CT 반영: 푸시 뒤 개발 CT에서 `ssh sv-monitor update-check` (점검 파일만 바뀜).
 - `backup_home.py`가 `data/cond_scans/`·`data/cond_bars/` 하위 폴더도 묶는다(다른 하위 폴더는 제외), `verify`는 `.jsonl.gz`도 줄마다 읽어 본다.
   집 서버 `make`는 저장소 파일을 쓰므로 반영(`ssh sv-home deploy`)만 하면 된다. 감시 CT의 `pull`·`verify` 사본은 위 "백업 결과를 점검 기록에 남기기" 2~4번과 같은 방법으로 새 커밋 파일로 바꾼다(안 바꿔도 받기는 되고, 하위 폴더 `.jsonl.gz` 검사만 빠짐).
+
+## 집 밖 백업 — 구글 드라이브(암호화) (12-06) — 감시 CT에 한 번 설치
+흐름: 집 서버 05:20 `make` → 감시 CT 05:40 `pull`(검사) → **감시 CT 06:10 `offsite`**: 검사 통과한 오늘 묶음을 rclone crypt(암호화)로 구글 드라이브에 → 목록 확인 → 30일 지난 것 삭제 → 점검 기록 `mode: offsite`, 실패하면 텔레그램.
+묶음에 12-06부터 `daily_reports/`(리포트·작업 원본)·`analysis_archive/`(분석 결과)도 들어간다 — 집 서버는 반영(`ssh sv-home deploy`)만 하면 됨.
+구글 권한은 **drive.file**(rclone이 만든 파일만) — 드라이브의 다른 파일은 못 본다. 구글에는 파일 이름·내용 모두 암호화돼 올라간다.
+⚠️ **암호화 비밀번호 두 개(password·salt)를 잃으면 집 밖 백업을 못 푼다** — 사용자가 따로 적어 둔다(저장소·메모리에 쓰지 않음).
+
+Proxmox 웹 화면 → CT monitor → 콘솔(root). 1~2번은 위 "백업 결과를 점검 기록에 남기기" 2~3번과 같다(새 커밋 해시로):
+1. `C=<커밋 해시>` 받고 문법 확인 → `/opt/sv-backup/backup_home.py` 바꾸기
+2. `apt-get install -y rclone`
+3. 구글 연결: `rclone config --config /etc/sv-backup/rclone.conf`
+   - `n` → 이름 `gdrive` → 종류 `drive` → client_id·secret 빈칸 → scope `drive.file` → 나머지 기본값 → **"Use web browser to automatically authenticate?" → `n`**
+   - 화면에 나온 `rclone authorize "drive" "..."` 한 줄을 **브라우저가 있는 노트북**에서 실행(Windows용 rclone.exe 내려받기, 설치 없음) → 구글 로그인·허락 → 나온 토큰을 감시 CT 화면에 붙여 넣기 → shared drive `n` → `y`
+4. 암호화 칸: 같은 화면에서 `n` → 이름 `gcrypt` → 종류 `crypt` → remote `gdrive:sv-backup` → 파일 이름 암호화 `standard` → 폴더 이름 암호화 `true` → 비밀번호 `g`(만들기, 길이 128) → **나온 값을 적어 둠** → salt도 `g` → **적어 둠** → `y` → `q`
+5. `chmod 600 /etc/sv-backup/rclone.conf` 그리고 `/etc/sv-backup/env`에 두 줄: `SV_OFFSITE_REMOTE=gcrypt:stockview`, `SV_OFFSITE_KEEP=30`
+6. 타이머(06:10, pull 뒤):
+```
+cat > /etc/systemd/system/sv-backup-offsite.service <<'U'
+[Unit]
+Description=StockView 집 밖 백업 (구글 드라이브, 암호화)
+After=network-online.target sv-backup-pull.service
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/sv-backup/env
+ExecStart=/usr/bin/python3 -I /opt/sv-backup/backup_home.py offsite --telegram
+U
+cat > /etc/systemd/system/sv-backup-offsite.timer <<'U'
+[Unit]
+Description=StockView 집 밖 백업 매일 06:10
+[Timer]
+OnCalendar=*-*-* 06:10:00
+Persistent=true
+[Install]
+WantedBy=timers.target
+U
+systemctl daemon-reload && systemctl enable --now sv-backup-offsite.timer
+```
+7. 한 번 해 보기: `systemctl start sv-backup-pull; systemctl start sv-backup-offsite; tail -n 2 /var/lib/sv-check/results.jsonl` → `"mode": "backup"`·`"mode": "offsite"` 둘 다 `"status": "ok"`
+8. 구글 쪽 확인: `rclone --config /etc/sv-backup/rclone.conf ls gcrypt:stockview` → 묶음 이름이 보임(구글 드라이브 화면에는 `sv-backup` 폴더 안에 알 수 없는 이름으로 보이는 게 정상)
+9. **되살리기 시험**(꼭 한 번): `rclone --config /etc/sv-backup/rclone.conf copy gcrypt:stockview/<묶음 이름> /tmp/rt/ && python3 /opt/sv-backup/backup_home.py verify /tmp/rt/<묶음 이름>` → ✅
+되돌리기: `systemctl disable --now sv-backup-offsite.timer` (집 안 백업은 그대로)

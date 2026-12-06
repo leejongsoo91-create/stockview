@@ -43,10 +43,11 @@ PCT_TOL = 0.06      # 등락률 비교 허용 오차(%p) — 반올림
 PRICE_TOL = 0.02    # 서버 가격 vs 네이버 원본 허용 차이(2%) — 시간외는 서버가 2분마다 받아 몇 분 늦을 수 있음
 MODES = {"kr-pre": "🇰🇷 국내 프리", "kr-close": "🇰🇷 국내 장 마감", "us-pre": "🇺🇸 미국 프리", "us-after": "🇺🇸 미국 장 마감"}
 
-LABELS = {**MODES, "backup": "💾 데이터 백업"}   # 기록에 나오는 이름 — backup은 감시 CT의 backup_home.py pull이 남긴다 (12-02)
+LABELS = {**MODES, "backup": "💾 데이터 백업", "offsite": "☁️ 집 밖 백업"}   # 기록에 나오는 이름 — backup은 감시 CT의 backup_home.py pull이 남긴다 (12-02)
 # 예정 시각 (시간대, 시, 분, 평일만, 늦어도 되는 분) — report()가 기록이 끊겼는지(감시 CT·타이머가 멈췄는지) 본다
 SCHED = {"kr-pre": (KST, 8, 25, True, 30), "kr-close": (KST, 16, 40, True, 30),
-         "us-pre": (NY, 4, 40, True, 30), "us-after": (NY, 16, 40, True, 30), "backup": (KST, 5, 40, False, 60)}
+         "us-pre": (NY, 4, 40, True, 30), "us-after": (NY, 16, 40, True, 30), "backup": (KST, 5, 40, False, 60),
+         "offsite": (KST, 6, 10, False, 60)}   # 12-06 감시 CT offsite(구글 드라이브)
 
 
 def get_json(url: str, timeout: int = 30):
@@ -393,8 +394,8 @@ def missing(recs: list, now: datetime) -> list[str]:
     out = []
     for mode, (tz, h, m, weekday, grace) in SCHED.items():
         ts = [datetime.fromisoformat(x["ts"]) for x in recs if x.get("mode") == mode]
-        if mode == "backup" and not ts:
-            out.append("ℹ️ 데이터 백업: 기록이 아직 없음 — 감시 CT에 새 backup_home.py를 넣은 뒤부터 확인됨 (scripts/ops/README.md)")
+        if mode in ("backup", "offsite") and not ts:
+            out.append(f"ℹ️ {LABELS[mode].split(" ", 1)[1]}: 기록이 아직 없음 — 감시 CT에 새 backup_home.py·타이머를 넣은 뒤부터 확인됨 (scripts/ops/README.md)")
             continue
         d = now.astimezone(tz).replace(hour=h, minute=m, second=0, microsecond=0)
         while d + timedelta(minutes=grace) > now or (weekday and d.weekday() >= 5):
