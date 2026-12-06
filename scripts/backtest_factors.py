@@ -64,13 +64,16 @@ def _rsi(c, p=14):
     return bt.calc_rsi(c, p)
 
 
-def features(o, idx_close_by_date, is_kr):
-    """종목 하나의 날짜별 재료 dict 목록 (None = 계산 불가)"""
+def features(o, idx_close_by_date, is_kr, want=None):
+    """종목 하나의 날짜별 재료 {줄 번호: dict} — want(시험 날짜의 줄 번호)만 계산·보관.
+    12-06: 예전엔 모든 날짜를 보관해 국내 2,500종목 × 약 1,500일 dict가 메모리 4GB를 넘겨 개발 서버가 멈췄다(시험에 쓰는 건 약 130일뿐)."""
     n = len(o); c = [x['close'] for x in o]; v = [x['volume'] for x in o]
     rsi = _rsi(c); tech = bb.sig_tech(o, is_kr, 'real'); div = bb.div_confirmed(o); wt = bb.weekly_trend_real(o)
     pb = bt.calc_bb(c)
-    out = [None] * n
+    out = {}
     for i in range(WARM, n):
+        if want is not None and i not in want:
+            continue
         val20 = sum(c[j] * v[j] for j in range(i - 19, i + 1)) / 20
         v20 = sum(v[j] for j in range(i - 20, i)) / 20
         rets = [c[j] / c[j - 1] - 1 for j in range(i - 59, i + 1)]
@@ -109,21 +112,22 @@ def features(o, idx_close_by_date, is_kr):
 def run(label, data, idx, market_of, is_kr, cost):
     t0 = time.time()
     icl = {k: {x['date']: x['close'] for x in s} for k, s in idx.items()}
-    feats, pos = {}, {}
-    for k, (code, o) in enumerate(data.items(), 1):
-        feats[code] = features(o, icl[market_of(code)], is_kr)
-        pos[code] = {x['date']: i for i, x in enumerate(o)}
-        if k % 300 == 0: print(f'  재료 계산 {k}/{len(data)} · {time.time() - t0:.0f}초', flush=True)
     ref = max(idx.values(), key=len)
     dates = [x['date'] for x in ref][WARM:-(FWD + 1):STEP]
-    names = [k for k in next(f for fs in feats.values() for f in fs if f).keys() if k != 'value20']
+    dset = set(dates)
+    feats, pos = {}, {}
+    for k, (code, o) in enumerate(data.items(), 1):
+        pos[code] = {x['date']: i for i, x in enumerate(o)}
+        feats[code] = features(o, icl[market_of(code)], is_kr, {i for d, i in pos[code].items() if d in dset})
+        if k % 300 == 0: print(f'  재료 계산 {k}/{len(data)} · {time.time() - t0:.0f}초', flush=True)
+    names = [k for k in next(f for fs in feats.values() for f in fs.values() if f).keys() if k != 'value20']
     per = {nm: [] for nm in names}                     # (날짜, 상위, 하위, 상위-평균) 또는 (날짜, 있음-평균, 건수)
     n_used = []
     for d in dates:
         rows = []
         for code, o in data.items():
             i = pos[code].get(d)
-            if i is None or i + FWD >= len(o) or feats[code][i] is None: continue
+            if i is None or i + FWD >= len(o) or feats[code].get(i) is None: continue
             f = feats[code][i]
             if is_kr and f['value20'] < MIN_VALUE_KR: continue
             e = o[i + 1]['open']

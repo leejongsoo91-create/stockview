@@ -3160,9 +3160,21 @@ def _clean_summary(raw: str, max_len: int = 280) -> str:
     return text[:max_len]
 
 
+# 12-06: 제목의 대문자 낱말을 그대로 종목으로 봐서 「F-16」→F(포드), 「C.I.A.」→C, 「U.K.」→K, 「PG&E」→PG처럼 잘못 붙었다.
+# 약어 안의 글자(앞뒤에 . - & ' /)는 빼고, 한 글자·영어 낱말과 같은 종목은 「$F」「(F)」「(NYSE: F)」처럼 분명히 쓴 때만.
+_AMBIG_TICKERS = {"A", "C", "D", "F", "K", "O", "T", "V", "W", "X",
+                  "ALL", "AN", "ED", "FAST", "HAS", "IP", "IT", "KEY", "LOW", "NET", "NOW", "ON", "PM", "SO", "TEAM", "WELL", "FANG"}
+_TICKER_TOKEN_RE = re.compile(r"(?<![\w.&'’/-])([A-Z]{1,5})(?![\w&'’/-]|\.[A-Z])")
+_TICKER_EXPLICIT_RE = re.compile(r"\$([A-Z]{1,5})\b|\((?:(?:NYSE|NASDAQ|Nasdaq|NYSEARCA|AMEX)\s*:\s*)?([A-Z]{1,5})\)")
+
+
 def extract_ticker(title: str) -> str | None:
-    for cand in re.findall(r'\b[A-Z]{1,5}\b', title):
+    for m in _TICKER_EXPLICIT_RE.finditer(title or ""):
+        cand = m.group(1) or m.group(2)
         if cand in TICKER_SET:
+            return cand
+    for cand in _TICKER_TOKEN_RE.findall(title or ""):
+        if cand in TICKER_SET and cand not in _AMBIG_TICKERS:
             return cand
     return None
 
@@ -3554,7 +3566,26 @@ def fetch_finnhub_company_news(ticker: str, name: str = "") -> list[dict]:
         return []
 
 
-def fetch_finnhub_top_company_news(tickers: list[str], per: int = 4) -> list[dict]:
+# 회사 이름이 아닌 다른 이름으로 더 자주 불리는 종목 (기사에 이 낱말이 있으면 그 종목 기사로 본다)
+_NEWS_ALIASES = {"GOOGL": ("Google", "Alphabet", "YouTube", "Waymo"), "GOOG": ("Google", "Alphabet"), "META": ("Meta", "Facebook", "Instagram", "Zuckerberg"),
+                 "BRK-B": ("Berkshire", "Buffett"), "TSLA": ("Tesla",), "AMZN": ("Amazon", "AWS"), "MSFT": ("Microsoft",), "AAPL": ("Apple", "iPhone"),
+                 "NVDA": ("Nvidia", "NVIDIA"), "AVGO": ("Broadcom",), "JPM": ("JPMorgan", "Dimon"), "LLY": ("Lilly",), "WMT": ("Walmart",)}
+
+
+def _news_mentions(n: dict, ticker: str, name: str | None) -> bool:
+    """기사(제목·요약)가 정말 그 종목 이야기인지 — 티커·회사 이름 첫 낱말·별칭 중 하나라도 나오면 True"""
+    text = f"{n.get('title') or ''} {n.get('summary') or ''}"
+    keys = list(_NEWS_ALIASES.get(ticker, ()))
+    if name:
+        first = re.sub(r"[^\w&.-]", " ", name).split()
+        if first and len(first[0]) >= 3:
+            keys.append(first[0])
+    if re.search(rf"(?<![\w.-]){re.escape(ticker)}(?![\w-])", text):
+        return True
+    return any(re.search(rf"\b{re.escape(k)}", text, re.I) for k in keys)
+
+
+def fetch_finnhub_top_company_news(tickers: list[str], per: int = 4, names: dict | None = None) -> list[dict]:
     """시총 상위 종목의 Finnhub 종목별 뉴스 — 종목당 최신 per건, 3일 이내 (11-22, AlphaVantage 대체).
     무료 한도 분당 60회 → 종목 사이 0.3초 쉬고 30분마다 한 번. 관심종목은 브라우저에만 있어 서버는 시총 상위로 대신한다."""
     if not FINNHUB_KEY:
@@ -3565,7 +3596,8 @@ def fetch_finnhub_top_company_news(tickers: list[str], per: int = 4) -> list[dic
             if n["timestamp"] < cutoff or n["title"] in seen:
                 continue
             seen.add(n["title"])
-            n["ticker"] = t
+            # 12-06: 그 종목으로 검색해 받았다고 다 그 종목 기사는 아님(알트리아 배당 기사에 NVDA) → 기사에 이름이 나올 때만 종목을 붙임
+            n["ticker"] = t if _news_mentions(n, t, (names or {}).get(t)) else extract_ticker(n.get("title") or "")
             n["market"] = "US"
             out.append(n)
         time.sleep(0.3)

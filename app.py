@@ -1053,7 +1053,7 @@ def refresh_finnhub_company_news():
                if s.get("market_cap")][:15]
         if not top:
             top = ["AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "AVGO", "BRK-B", "JPM"]
-        data = df.fetch_finnhub_top_company_news(top)
+        data = df.fetch_finnhub_top_company_news(top, names={s["ticker"]: s.get("name") for s in stocks})
         if data:
             cache.set("finnhub_company_news", data, ttl=3600)
             _archive_news(data)
