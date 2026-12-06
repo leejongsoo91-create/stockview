@@ -2112,6 +2112,8 @@ function initNews() {
       document.getElementById('reports-panel').style.display      = _activeSubtab === 'reports'      ? '' : 'none';
       document.getElementById('disclosures-panel').style.display  = _activeSubtab === 'disclosures'  ? '' : 'none';
       document.getElementById('broker-panel').style.display       = _activeSubtab === 'broker'       ? '' : 'none';
+      document.getElementById('dr-panel').style.display           = _activeSubtab === 'dr'           ? '' : 'none';
+      if (_activeSubtab === 'dr' && !window._drOpening && typeof loadDailyReport === 'function') loadDailyReport();
       if (_activeSubtab === 'broker') loadBrokerResearch();
       if (_activeSubtab === 'reports' && _allReports.length === 0) {
         loadReports();
@@ -3075,6 +3077,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const _hash = window.location.hash.slice(1);
   const _views = ['home','screener','heatmap','chart','news','brief','earnings','watchlist','portfolio','cond'];
   if (_hash && _views.includes(_hash)) switchView(_hash);
+  else if (/^dr(-|$)/.test(_hash) && typeof openDailyReport === 'function') openDailyReport(_hash.slice(3) || null);   // 🌅 데일리 리포트 (텔레그램 링크)
 
   // 글로벌 검색 초기화
   initGlobalSearch();

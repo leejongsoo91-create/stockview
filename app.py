@@ -216,7 +216,7 @@ def _access_gate():
         return jsonify({"error": "관리자 전용"}), 403
 
 
-_OWNER_ONLY = ("/api/paper/", "/api/kis-status", "/api/cond-analysis/", "/api/sys-disk")          # 손님 금지 — 모의투자(12-03 뒤 사람별 계좌로 바꿀 때 뺀다)
+_OWNER_ONLY = ("/api/paper/", "/api/kis-status", "/api/cond-analysis/", "/api/sys-disk", "/api/daily-report-push")          # 손님 금지 — 모의투자(12-03 뒤 사람별 계좌로 바꿀 때 뺀다)
 _owner_sids: set = set()                # 관리자 화면의 실시간 연결 — 모의투자 체결·계좌 알림은 여기로만
 
 
@@ -3260,6 +3260,63 @@ def report_digest_api():
                     "up": by("up"), "down": by("down"), "new": by("new"), "opinion_changes": op_changes,
                     "industry": industry[:40], "top": top, "brokers": sorted(brokers.items(), key=lambda x: -x[1])[:20],
                     "rows": sorted(rows, key=lambda r: -(r["upside"] or -999))})
+
+
+DAILY_REPORT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "daily_reports")
+_DR_ID_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-(morning|evening)$")
+
+
+@app.route("/api/daily-report")
+def daily_report_list_api():
+    """🌅 데일리 리포트 목록 (12-06). 리포트는 개발 서버가 만들어 집 서버로 올린다 → 개발 서버는 집 서버 목록을 보여 준다."""
+    home = _home_json("/api/daily-report", {}, "dr_home_list", None, ttl=60)
+    if home is not None:
+        return jsonify(home)
+    out = []
+    if os.path.isdir(DAILY_REPORT_DIR):
+        for fn in sorted(os.listdir(DAILY_REPORT_DIR), reverse=True)[:60]:
+            if not fn.endswith(".json") or not _DR_ID_RE.match(fn[:-5]):
+                continue
+            try:
+                with open(os.path.join(DAILY_REPORT_DIR, fn), encoding="utf-8") as f:
+                    d = json.load(f)
+                out.append({k: d.get(k) for k in ("id", "date", "kind", "title", "headline", "made_at")})
+            except Exception:
+                continue
+    return jsonify(out)
+
+
+@app.route("/api/daily-report/<rid>")
+def daily_report_get_api(rid):
+    """리포트 한 편 (보고서 본문 + 쓴 근거만 + 신뢰성 점검 + 작성 보고서)."""
+    if not _DR_ID_RE.match(rid):
+        return jsonify({"error": "잘못된 리포트 이름"}), 400
+    home = _home_json(f"/api/daily-report/{rid}", {}, f"dr_home_{rid}", "id", ttl=60)
+    if home is not None:
+        return jsonify(home)
+    p = os.path.join(DAILY_REPORT_DIR, rid + ".json")
+    if not os.path.exists(p):
+        return jsonify({"error": "없는 리포트"}), 404
+    with open(p, encoding="utf-8") as f:
+        return jsonify(json.load(f))
+
+
+@app.route("/api/daily-report-push", methods=["POST"])
+def daily_report_push_api():
+    """리포트 올리기 — 관리자만(_OWNER_ONLY). scripts/push_daily_report.py가 개발 서버에서 집 서버로 보낸다."""
+    d = request.get_json(silent=True) or {}
+    rid = str(d.get("id") or "")
+    if not _DR_ID_RE.match(rid) or not isinstance(d.get("report"), dict):
+        return jsonify({"error": "id(YYYY-MM-DD-morning|evening)와 report가 필요"}), 400
+    raw = json.dumps(d, ensure_ascii=False)
+    if len(raw) > 3_000_000:
+        return jsonify({"error": "너무 큼"}), 413
+    os.makedirs(DAILY_REPORT_DIR, exist_ok=True)
+    p = os.path.join(DAILY_REPORT_DIR, rid + ".json")
+    with open(p + ".tmp", "w", encoding="utf-8") as f:
+        f.write(raw)
+    os.replace(p + ".tmp", p)
+    return jsonify({"ok": True, "id": rid, "bytes": len(raw)})
 
 
 @app.route("/api/news-archive/days")

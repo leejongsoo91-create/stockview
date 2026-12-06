@@ -71,6 +71,7 @@ data/cond_daily.json.gz.tmp
 data/cond_hits.sqlite
 # 12-06 신호 분석 원자료 (결정 012) — 집 서버에만, 공개 저장소 금지
 data/cond_scans/
+data/daily_reports/
 data/cond_bars/
 data/cond_counts.json
 data/cond_counts.json.tmp

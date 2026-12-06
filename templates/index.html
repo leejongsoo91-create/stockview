@@ -721,6 +721,7 @@
       <!-- 서브탭: News / Reports / 공시 -->
       <div class="news-subtab-bar">
         <button class="news-subtab active" data-subtab="news">📰 뉴스</button>
+        <button class="news-subtab" data-subtab="dr">🌅 데일리 리포트</button>
         <button class="news-subtab" data-subtab="reports">📋 리포트</button>
         <button class="news-subtab" data-subtab="disclosures">📢 공시</button>
         <button class="news-subtab" data-subtab="broker">🏦 증권사 리포트</button>
@@ -813,6 +814,9 @@
         </div>
         <div id="disclosures-list"></div>
       </div>
+
+      <!-- 🌅 데일리 리포트 패널 (12-06, static/js/dailyreport.js) -->
+      <div id="dr-panel" style="display:none"></div>
     </div>
 
     <!-- ─── BRIEF ──────────────────────────────────────────────────────── -->
@@ -1306,5 +1310,6 @@
   <script src="/static/js/earnings.js?v={{ asset_v }}"></script>
   <script src="/static/js/paper.js?v={{ asset_v }}"></script>
   <script src="/static/js/condsearch.js?v={{ asset_v }}"></script>
+  <script src="/static/js/dailyreport.js?v={{ asset_v }}"></script>
 </body>
 </html>
