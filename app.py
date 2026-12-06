@@ -216,7 +216,7 @@ def _access_gate():
         return jsonify({"error": "관리자 전용"}), 403
 
 
-_OWNER_ONLY = ("/api/paper/", "/api/kis-status", "/api/cond-analysis/", "/api/sys-disk", "/api/daily-report-push")          # 손님 금지 — 모의투자(12-03 뒤 사람별 계좌로 바꿀 때 뺀다)
+_OWNER_ONLY = ("/api/paper/", "/api/kis-status", "/api/cond-analysis/", "/api/sys-disk", "/api/daily-report-push", "/api/daily-report-raw")          # 손님 금지 — 모의투자(12-03 뒤 사람별 계좌로 바꿀 때 뺀다)
 _owner_sids: set = set()                # 관리자 화면의 실시간 연결 — 모의투자 체결·계좌 알림은 여기로만
 
 
@@ -3308,6 +3308,10 @@ def daily_report_push_api():
     rid = str(d.get("id") or "")
     if not _DR_ID_RE.match(rid) or not isinstance(d.get("report"), dict):
         return jsonify({"error": "id(YYYY-MM-DD-morning|evening)와 report가 필요"}), 400
+    files = d.pop("raw_files", None) or {}
+    saved = _dr_save_raw(rid, files) if files else None
+    if isinstance(saved, tuple):
+        return saved
     raw = json.dumps(d, ensure_ascii=False)
     if len(raw) > 3_000_000:
         return jsonify({"error": "너무 큼"}), 413
@@ -3316,7 +3320,62 @@ def daily_report_push_api():
     with open(p + ".tmp", "w", encoding="utf-8") as f:
         f.write(raw)
     os.replace(p + ".tmp", p)
-    return jsonify({"ok": True, "id": rid, "bytes": len(raw)})
+    return jsonify({"ok": True, "id": rid, "bytes": len(raw), "raw": saved})
+
+
+# 리포트 작업 원본(자료 묶음 facts·원고·작업 보고서·검사 결과·고친 기록)도 집 서버 한 곳에 모은다 (12-06 사용자 "분석이나 정리할 수 있게 한 곳에")
+# data/daily_reports/raw/<id>/<올린 시각>/파일 — 같은 id를 다시 올려도 덮지 않고 판마다 남긴다(1편 → 고친 판 비교)
+DAILY_REPORT_RAW_DIR = os.path.join(DAILY_REPORT_DIR, "raw")
+_DR_RAW_NAME = re.compile(r"^[\w.\-]{1,80}$")
+_DR_STAMP = re.compile(r"^\d{8}-\d{6}$")
+
+
+def _dr_save_raw(rid: str, files: dict):
+    if not isinstance(files, dict) or len(files) > 40:
+        return jsonify({"error": "raw_files는 {파일 이름: 글} 40개 이하"}), 400
+    total = 0
+    for name, text in files.items():
+        if not isinstance(name, str) or not _DR_RAW_NAME.match(name) or name.startswith(".") or not isinstance(text, str):
+            return jsonify({"error": f"파일 이름·내용이 맞지 않음: {str(name)[:40]}"}), 400
+        total += len(text.encode("utf-8"))
+    if total > 8_000_000:
+        return jsonify({"error": "원본이 너무 큼(8MB 초과)"}), 413
+    from zoneinfo import ZoneInfo
+    stamp = datetime.now(ZoneInfo("Asia/Seoul")).strftime("%Y%m%d-%H%M%S")
+    d = os.path.join(DAILY_REPORT_RAW_DIR, rid, stamp)
+    os.makedirs(d, exist_ok=True)
+    for name, text in files.items():
+        with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+            f.write(text)
+    return {"stamp": stamp, "files": len(files), "bytes": total}
+
+
+@app.route("/api/daily-report-raw")
+@app.route("/api/daily-report-raw/<rid>")
+def daily_report_raw_list_api(rid: str = ""):
+    """모아 둔 원본 목록 — 관리자만. id 없이 부르면 [{id, versions}], id를 주면 판마다 파일 목록."""
+    if not os.path.isdir(DAILY_REPORT_RAW_DIR):
+        return jsonify([])
+    if not rid:
+        return jsonify([{"id": r, "versions": len(os.listdir(os.path.join(DAILY_REPORT_RAW_DIR, r)))}
+                        for r in sorted(os.listdir(DAILY_REPORT_RAW_DIR), reverse=True) if _DR_ID_RE.match(r)])
+    if not _DR_ID_RE.match(rid) or not os.path.isdir(os.path.join(DAILY_REPORT_RAW_DIR, rid)):
+        return jsonify({"error": "없음"}), 404
+    base = os.path.join(DAILY_REPORT_RAW_DIR, rid)
+    return jsonify([{"stamp": st, "files": [{"name": n, "bytes": os.path.getsize(os.path.join(base, st, n))}
+                                           for n in sorted(os.listdir(os.path.join(base, st)))]}
+                    for st in sorted(os.listdir(base), reverse=True) if _DR_STAMP.match(st)])
+
+
+@app.route("/api/daily-report-raw/<rid>/<stamp>/<name>")
+def daily_report_raw_file_api(rid: str, stamp: str, name: str):
+    """원본 파일 하나 — 관리자만 (분석 담당이 GET으로 내려받기)."""
+    if not (_DR_ID_RE.match(rid) and _DR_STAMP.match(stamp) and _DR_RAW_NAME.match(name)) or name.startswith("."):
+        return jsonify({"error": "잘못된 경로"}), 400
+    d = os.path.join(DAILY_REPORT_RAW_DIR, rid, stamp)
+    if not os.path.isfile(os.path.join(d, name)):
+        return jsonify({"error": "없음"}), 404
+    return send_from_directory(d, name, mimetype="application/json" if name.endswith(".json") else "text/plain; charset=utf-8")
 
 
 @app.route("/api/news-archive/days")

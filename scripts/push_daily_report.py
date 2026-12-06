@@ -5,6 +5,8 @@ push_daily_report.py -- 검사 끝난 데일리 리포트를 서버에 올린다
       → 이 스크립트가 화면에 필요한 것만 묶어 POST /api/daily-report-push (관리자 전용)
 묶음: 보고서 본문 + 실제로 쓴 근거만(뉴스 제목·출처·시각·링크, 숫자 값) + 지수·섹터·시장 폭 + 신뢰성 점검 + 작성 보고서
 올릴 곳: api/report-push-url.txt(집 서버 주소, git 제외). --local이면 이 컴퓨터 5001.
+12-06: 작업 폴더의 원본(*.json·*.md — 자료 묶음·원고·작업 보고서·검사·고친 기록)도 같이 보내
+      집 서버 data/daily_reports/raw/<id>/<올린 시각>/ 에 판마다 모은다(분석·정리용). --no-raw면 빼고 보냄.
 
 실행(루트에서): .venv/bin/python scripts/push_daily_report.py logs/analysis/morning/2026-12-06 2026-12-07-morning [--local]
 """
@@ -87,6 +89,9 @@ if __name__ == '__main__':
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     b = bundle(sys.argv[1], sys.argv[2])
+    if '--no-raw' not in sys.argv:
+        b['raw_files'] = {n: open(os.path.join(sys.argv[1], n), encoding='utf-8').read()
+                          for n in sorted(os.listdir(sys.argv[1])) if n.endswith(('.json', '.md')) and not n.startswith('.')}
     if '--local' in sys.argv:
         base = 'http://127.0.0.1:5001'
     else:
@@ -94,6 +99,6 @@ if __name__ == '__main__':
         if not os.path.exists(p):
             sys.exit('api/report-push-url.txt(집 서버 주소)가 없습니다')
         base = open(p).read().strip().rstrip('/')
-    r = requests.post(f'{base}/api/daily-report-push', json=b, timeout=30)
+    r = requests.post(f'{base}/api/daily-report-push', json=b, timeout=60)
     print(r.status_code, r.text[:200])
     sys.exit(0 if r.ok else 1)

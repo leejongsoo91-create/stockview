@@ -42,3 +42,4 @@
 ## 기록 위치
 - 작성 틀: `logs/analysis/morning/task-template.md`(저장소 제외), 검사기 `logs/analysis/morning/tools/`
 - 리포트 데이터: 집 서버 `data/daily_reports/`(저장소 제외)
+- **작업 원본도 집 서버 한 곳에(12-06)**: 자료 묶음·원고·작업 보고서·검사 결과·고친 기록을 올릴 때 같이 보내 `data/daily_reports/raw/<id>/<올린 시각>/`에 판마다 모은다 — 적중률·근거 분석용. 개발 서버 `logs/analysis/morning/`은 작업 공간(지워져도 됨)
