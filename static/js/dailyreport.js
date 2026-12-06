@@ -89,7 +89,7 @@ function _drRender() {
     <div>→ ${_drE(_drClean(x.kr))}</div><small>${_drE(_drClean(x.watch))} ${_drKind(x)}</small> ${_drSrcBtn(x.src)}</div>`).join('')}</section>`);
   }
   // ④ 채점
-  H.push(`<section class="dr-sec"><h3>어젯밤 걸어 둔 것 — 결과</h3>${(R.scored || []).length ? R.scored.map(x => `<div class="dr-row"><b>${_drE(x.item)}</b> → ${_drE(_drClean(x.result))} <span class="dr-pill nu">${_drE(x.verdict || '')}</span></div>`).join('') : '<p class="dr-sub">첫 편이라 없음 — 다음부터 21:00 보고서에서 걸어 둔 것을 채점합니다.</p>'}</section>`);
+  H.push(`<section class="dr-sec" id="dr-s-scored"><h3>어젯밤 걸어 둔 것 — 결과</h3>${(R.scored || []).length ? R.scored.map(x => `<div class="dr-row"><b>${_drE(x.item)}</b> → ${_drE(_drClean(x.result))} <span class="dr-pill nu">${_drE(x.verdict || '')}</span></div>`).join('') : '<p class="dr-sub">첫 편이라 없음 — 다음부터 21:00 보고서에서 걸어 둔 것을 채점합니다.</p>'}</section>`);
   // ⑤ 달라진 것
   const c = R.changed || {};
   H.push(`<section class="dr-sec" id="dr-s-chg"><h3>달라진 것</h3><div class="dr-chg">${[['new', '🆕 새로 나온 이야기'], ['bigger', '📈 커진 이야기'], ['ended', '✔️ 끝난 이야기']].map(([k, l]) => `<div><h4>${l}</h4>${(c[k] || []).length ? `<ul>${c[k].map(x => `<li>${_drE(_drClean(x.text))} ${_drSrcBtn(x.src)}</li>`).join('')}</ul>` : '<p class="dr-sub">없음</p>'}</div>`).join('')}</div></section>`);
@@ -124,6 +124,17 @@ function _drRender() {
     <details><summary>Gemini 작성 보고서 원문</summary><pre class="dr-wl">${_drE(d.worklog || '')}</pre></details></details></section>`);
   const box = document.getElementById('dr-panel');
   box.innerHTML = `<div class="dr-wrap">${H.join('')}</div><div class="dr-sheet" id="dr-sheet" hidden><div class="dr-sheet-in" role="dialog" aria-label="근거"><div class="dr-sheet-h"><b>근거</b><button type="button" id="dr-sheet-x" aria-label="닫기">✕</button></div><div id="dr-sheet-b"></div></div></div>`;
+  // PC(넓은 화면): 왼쪽 = 이야기·달라진 것·섹터, 오른쪽 = 국내 판단·볼 것·일정·성적표 (12-06)
+  // 휴대폰은 CSS에서 두 칸 상자를 풀고(display:contents) order로 원래 순서 그대로
+  if (V2) {
+    const w = box.querySelector('.dr-wrap');
+    const cols = document.createElement('div'); cols.className = 'dr-cols';
+    const main = document.createElement('div'); main.className = 'dr-main';
+    const side = document.createElement('aside'); side.className = 'dr-side';
+    ['dr-s-story', 'dr-s-scored', 'dr-s-chg', 'dr-s-sec'].forEach(id => { const e = document.getElementById(id); if (e) main.appendChild(e); });
+    ['dr-s-judge', 'dr-s-watch', 'dr-s-cal', 'dr-s-trust'].forEach(id => { const e = document.getElementById(id); if (e) side.appendChild(e); });
+    cols.append(main, side); w.appendChild(cols); w.classList.add('dr-v2');
+  }
   document.getElementById('dr-pick').onchange = e => loadDailyReport(e.target.value);
   document.getElementById('dr-trust-btn').onclick = () => { const t = document.getElementById('dr-trust'); t.open = true; t.scrollIntoView({ block: 'start' }); };
 }

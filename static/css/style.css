@@ -3149,6 +3149,23 @@ mark.kw-hl {
 .dr-srcs small { display: block; color: var(--muted); font-size: 12px; }
 .dr-crit { display: block; color: var(--muted); font-size: 14px; }
 .dr-card-t { width: 100%; border-collapse: collapse; font-size: 14px; margin: 8px 0; } .dr-card-t td { padding: 5px 6px; border-top: 1px solid var(--border); } .dr-card-t td.num { text-align: right; white-space: nowrap; }
+/* 두 칸(PC) — 휴대폰은 칸 상자를 풀어 원래 순서 */
+.dr-cols { display: flex; flex-direction: column; }
+.dr-main, .dr-side { display: contents; }
+#dr-s-judge { order: 1; } #dr-s-story { order: 2; } #dr-s-watch { order: 3; } #dr-s-scored { order: 4; }
+#dr-s-chg { order: 5; } #dr-s-sec { order: 6; } #dr-s-cal { order: 7; } #dr-s-trust { order: 8; }
+@media (min-width: 1100px) {
+  .dr-wrap.dr-v2 { max-width: 1400px; font-size: 15px; }
+  .dr-v2 .dr-top, .dr-v2 .dr-nav, .dr-v2 .dr-hero { max-width: none; }
+  .dr-v2 .dr-hero h2 { font-size: 28px; }
+  .dr-v2 .dr-nums { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+  .dr-v2 .dr-cols { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 0 36px; align-items: start; }
+  .dr-v2 .dr-main, .dr-v2 .dr-side { display: block; }
+  .dr-v2 .dr-side { position: sticky; top: 64px; max-height: calc(100vh - 80px); overflow-y: auto; scrollbar-width: thin; padding-right: 4px; }
+  .dr-v2 .dr-side .dr-sec { margin-top: 18px; }
+  .dr-v2 .dr-side .dr-ind li { padding: 6px 0; }
+  .dr-v2 .dr-story p { font-size: 16px; }
+}
 .dr-row { padding: 10px 0; border-top: 1px solid var(--border); font-size: 15px; }
 .dr-row-h { display: flex; justify-content: space-between; gap: 10px; }
 .dr-row-h span { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--muted); }
