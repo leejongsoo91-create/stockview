@@ -2026,6 +2026,41 @@ let _nxPending = null;                             // ⑤ 아직 화면에 안 �
 let _nxArchive = null;                             // 지난 날짜 보기 'YYYY-MM-DD' (11-24 뉴스 쌓기), null = 오늘(실시간)
 function _kstToday() { return new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' }); }
 
+// 📅 날짜 칸 꾸미기 (12-06): 기본 날짜 입력은 브라우저마다 「12/06/2026 📅」처럼 투박 → 「‹ 📅 12월 6일 (토) ›」 알약.
+// 진짜 <input type=date>는 그대로 두고 투명하게 겹친다(누르면 달력). 화살표는 하루씩 옮기고 change 이벤트를 낸다.
+const _SV_WD = '일월화수목금토';
+function _svDateLabel(v) {
+  if (!v) return '날짜';
+  const [y, m, d] = v.split('-').map(Number), t = _kstToday();
+  return (v === t ? '오늘 · ' : '') + (y !== +t.slice(0, 4) ? y + '년 ' : '') + `${m}월 ${d}일 (${_SV_WD[new Date(y, m - 1, d).getDay()]})`;
+}
+function _svDateSync(inp) {
+  const w = inp && inp.closest('.sv-date'); if (!w) return;
+  w.querySelector('.sv-date-l').textContent = _svDateLabel(inp.value);
+  w.querySelector('.sv-date-p').disabled = !!(inp.min && inp.value <= inp.min);
+  w.querySelector('.sv-date-n').disabled = !!(inp.max && inp.value >= inp.max);
+}
+function _svDate(inp) {
+  if (!inp) return;
+  if (inp.closest('.sv-date')) { _svDateSync(inp); return; }
+  const w = document.createElement('span'); w.className = 'sv-date';
+  inp.replaceWith(w);
+  w.innerHTML = '<button type="button" class="sv-date-p" aria-label="하루 전">‹</button><label class="sv-date-b"><span aria-hidden="true">📅</span><span class="sv-date-l"></span></label><button type="button" class="sv-date-n" aria-label="하루 뒤">›</button>';
+  w.querySelector('.sv-date-b').appendChild(inp);
+  const step = n => {
+    if (!inp.value) return;
+    const d = new Date(inp.value + 'T12:00:00'); d.setDate(d.getDate() + n);
+    const v = d.toLocaleDateString('sv-SE');
+    if ((inp.min && v < inp.min) || (inp.max && v > inp.max)) return;
+    inp.value = v; _svDateSync(inp); inp.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  w.querySelector('.sv-date-p').onclick = () => step(-1);
+  w.querySelector('.sv-date-n').onclick = () => step(1);
+  inp.addEventListener('change', () => _svDateSync(inp));
+  inp.addEventListener('click', e => { try { inp.showPicker(); e.preventDefault(); } catch {} });   // 칸 어디를 눌러도 달력
+  _svDateSync(inp);
+}
+
 // 📅 날짜 고르기: 쌓아 둔 그날 뉴스를 같은 화면(분야 탭·필터·검색)으로 본다. 빈 값·오늘 = 실시간으로 돌아감
 async function _setNewsDate(day) {
   const inp = document.getElementById('nx-date'), todayBtn = document.getElementById('nx-date-today');
@@ -2045,6 +2080,7 @@ async function _setNewsDate(day) {
     _allNews = (rows || []).map(n => ({ ...n,
       time: new Date((n.timestamp || 0) * 1000).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Seoul' }) }));
   }
+  _svDateSync(inp);
   _nxPending = null; _nxLimit = 150;
   _populateSourceFilter(_allNews);
   renderNews();
@@ -2054,7 +2090,9 @@ async function _initNewsDate() {
   if (!inp || inp._bound) return;
   inp._bound = true;
   inp.value = inp.max = _kstToday();
+  _svDate(inp);
   try { const days = await api('/api/news-archive/days'); if (days && days.length) inp.min = days[days.length - 1].day; } catch {}
+  _svDateSync(inp);
   inp.addEventListener('change', () => _setNewsDate(inp.value));
   document.getElementById('nx-date-today')?.addEventListener('click', () => _setNewsDate(''));
 }
@@ -2796,6 +2834,7 @@ async function loadReportDigest(day) {
     ${!d.up.length && !d.down.length && !d.new.length ? '<div class="br-empty" style="padding:8px">이날 목표가 변화로 잡힌 리포트가 없어요 (기록이 쌓일수록 이전 목표가와 비교가 정확해져요)</div>' : ''}
     <div class="rd-note">규칙으로 뽑은 정리입니다 — 목표가 변화는 리포트 문구(상향·하향·신규)와 같은 증권사의 이전 목표가 비교. "현재가 대비"는 목표가 ÷ 지금 가격.</div>`;
   document.getElementById('rd-date').onchange = e => loadReportDigest(e.target.value);
+  _svDate(document.getElementById('rd-date'));
 }
 async function loadBrokerResearch() {
   const el = document.getElementById('br-list');
