@@ -9,6 +9,7 @@
   <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
+<script>/* 12-06 흰 화면이 기본 — 🌙로 다크를 고른 사람만 다크 (먼저 칠해 깜빡임 없게) */try{if(localStorage.getItem('theme')!=='dark')document.body.classList.add('light-theme')}catch(e){document.body.classList.add('light-theme')}</script>
 
   <!-- ① 헤더 (로고·검색·테마) -->
   <header>
@@ -748,7 +749,7 @@
           </select>
           <div class="nx-seg">
             <button id="news-bookmark-toggle" onclick="_toggleBookmarkFilter()">🔖 북마크</button>
-            <button id="nx-lang-toggle" onclick="_toggleNewsLang()" title="영어 기사 제목을 한글 번역으로 볼지 원문으로 볼지">가 한글</button>
+            <button id="nx-lang-toggle" onclick="_toggleNewsLang()" title="영어 기사 제목을 한글 번역으로 볼지 원문으로 볼지">한글 제목</button>
             <button id="nx-side-toggle" onclick="_toggleNewsSide()" title="오른쪽 요약 칸 접기·펴기">▤</button>
           </div>
           <span class="nx-date" title="지난 뉴스 보기 — 11/24부터 쌓임">

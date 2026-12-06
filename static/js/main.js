@@ -6,7 +6,13 @@
 function fmt$(n)  { return '$' + Number(n).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2}); }
 function fmtPct(n){ const s = n >= 0 ? '+' : ''; return s + n.toFixed(2) + '%'; }
 function fmtVol(n){ if(n >= 1e9) return (n/1e9).toFixed(2)+'B'; if(n >= 1e6) return (n/1e6).toFixed(1)+'M'; return n.toLocaleString(); }
-function fmtCap(n){ if(n >= 1000) return '$'+(n/1000).toFixed(2)+'T'; return '$'+n.toFixed(0)+'B'; }
+// 시가총액(단위: 10억 달러). 12-06: 1B 아래가 전부 「$0B」로 나와 → $380M · $4.2B · $85B · $3.12T
+function fmtCap(n){
+  if (n >= 1000) return '$' + (n / 1000).toFixed(2) + 'T';
+  if (n >= 10) return '$' + n.toFixed(0) + 'B';
+  if (n >= 1) return '$' + n.toFixed(1) + 'B';
+  const m = n * 1000; return '$' + (m >= 10 ? m.toFixed(0) : m.toFixed(1)) + 'M';
+}
 function colorCls(n){ return n >= 0 ? 'up' : 'down'; }
 // 상승·하락 색 = 국내 증권사식 (11-26) — 차트 캔버스(항상 어두움)·SVG용. CSS는 var(--up)/var(--down)
 const C_UP = '#f04452', C_DN = '#3182f6';
@@ -2383,7 +2389,7 @@ function renderNews() {
   const list = _nxView.cat === 'all' ? base : base.filter(n => catOf(n) === _nxView.cat);
 
   const langBtn = document.getElementById('nx-lang-toggle');
-  if (langBtn) { langBtn.textContent = _nxView.lang === 'ko' ? '가 한글' : 'A 원문'; langBtn.classList.toggle('on', _nxView.lang === 'ko'); }
+  if (langBtn) { langBtn.textContent = _nxView.lang === 'ko' ? '한글 제목' : '원문 제목'; /* 12-06 「가 한글」이 뭔지 몰라서 */ langBtn.classList.toggle('on', _nxView.lang === 'ko'); }
   document.getElementById('nx-side-toggle')?.classList.toggle('on', _nxView.side);
   document.getElementById('nx-grid')?.classList.toggle('no-side', !_nxView.side);
 
@@ -3170,8 +3176,8 @@ function initGlobalKeyboardShortcuts() {
 
 // ── 라이트/다크 테마 ────────────────────────────────────────────────────────
 function initTheme() {
-  const saved = localStorage.getItem('theme');
-  if (saved === 'light') _applyTheme('light');
+  // 12-06 흰 화면이 기본: 다크는 🌙로 직접 고른 사람만(저장 값 'dark')
+  _applyTheme(localStorage.getItem('theme') === 'dark' ? 'dark' : 'light');
 }
 
 function toggleTheme() {

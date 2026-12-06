@@ -273,7 +273,7 @@ main { padding: 20px calc(20px + var(--rail-w)) 20px 20px; max-width: calc(2000p
   gap: 10px;
   margin-bottom: 10px;
 }
-.mkt-et-time { font-size: 11px; color: var(--muted); }
+.mkt-et-time { font-size: 11px; color: var(--muted); white-space: nowrap; }   /* 12-06 「뉴욕 오 / 전 / 02:11」 꺾임 */
 .market-status-badge {
   display: inline-flex;
   align-items: center;
@@ -524,6 +524,8 @@ main { padding: 20px calc(20px + var(--rail-w)) 20px 20px; max-width: calc(2000p
   gap: 12px;
 }
 
+/* 12-06 큰 화면: 상위 종목 표는 이름~가격 사이가 비어서 폭을 줄이고 뉴스 칸을 넓게 */
+@media (min-width: 1500px) { body:not(.cs-dock) .home-right-grid { grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); } }
 /* ── 반응형 ─────────────────────────────────────────────────────────────── */
 @media (max-width: 700px) {
   .home-overview { grid-template-columns: 1fr; }
@@ -1113,7 +1115,7 @@ main { padding: 20px calc(20px + var(--rail-w)) 20px 20px; max-width: calc(2000p
   position: absolute;
   right: 0;
   top: calc(100% + 6px);
-  background: #161b22;
+  background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 10px 14px;
@@ -2883,6 +2885,8 @@ main { padding: 20px calc(20px + var(--rail-w)) 20px 20px; max-width: calc(2000p
 .rd-head b { color: var(--text); font-size: 14px; }
 .rd-head input { background: var(--bg-input); border: 1px solid var(--border); color: var(--text); border-radius: 6px; font-size: 12px; padding: 3px 6px; color-scheme: dark; }
 body.light-theme .rd-head input { color-scheme: light; }
+/* 12-06 흰 화면 기본: 어두운 색이 박혀 있던 표 머리·차트 옆 칸 제목 */
+body.light-theme #screener-table thead th, body.light-theme .info-section-title { background: var(--bg-input); }
 .rd-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 10px 16px; }
 .rd-h { font-size: 12.5px; font-weight: 700; margin: 4px 0; color: var(--text); }
 .rd-h.up { color: var(--up); } .rd-h.down { color: var(--down); } .rd-h.new { color: var(--accent); }
@@ -3105,6 +3109,7 @@ mark.kw-hl {
   transition: background .12s;
 }
 .disclosure-card:hover { background: #21262d; }
+body.light-theme .disclosure-card:hover { background: var(--bg-input); }
 .disclosure-time   { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .disclosure-company { font-weight: 600; color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .disclosure-company-link { text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 2px; cursor: pointer; }
@@ -3149,7 +3154,9 @@ mark.kw-hl {
 .dr-card dl { margin: 0; }
 .dr-card dt { font-size: 12px; color: var(--muted); margin-top: 6px; }
 .dr-card dd { margin: 0; font-size: 15px; }
-.dr-kd { font-size: 11px; font-weight: 700; color: var(--gold); border: 1px solid var(--gold); border-radius: 4px; padding: 0 4px; white-space: nowrap; vertical-align: 2px; }
+.dr-kd { font-size: 10.5px; font-weight: 600; color: var(--muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; white-space: nowrap; vertical-align: 2px; }   /* 12-06 제목마다 붙어 눈에 띄던 금색 → 흐리게 */
+.dr-story-f { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.dr-story-f .dr-srcs[open] { flex-basis: 100%; order: 2; }
 .dr-src { margin-top: 8px; min-height: 32px; font-size: 13px; font-weight: 700; color: var(--accent); background: transparent; border: 1px solid var(--accent); border-radius: 16px; padding: 2px 10px; cursor: pointer; white-space: nowrap; }
 .dr-story { border-bottom: 1px solid var(--border); padding: 4px 0 16px; margin-bottom: 14px; }
 .dr-story h4 { font-size: 18px; line-height: 1.4; margin: 0 0 4px; }
@@ -4330,3 +4337,14 @@ body.light-theme .pp-band { background: #fff4d6; color: #7a5200; }
 }
 .kf-l-bar { border-top: 0 !important; height: 8px !important; width: 8px !important; background: linear-gradient(90deg, var(--up) 50%, var(--down) 50%); }
 
+
+/* ── 12-06 선택 상자 모양 통일 — 브라우저 기본 화살표 대신 사이트 버튼과 같은 얇은 꺾쇠 ───────── */
+:root { --sel-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238b949e' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+body.light-theme { --sel-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23636c76' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+select:not([multiple]):not([size]) {
+  -webkit-appearance: none; appearance: none;
+  background-image: var(--sel-arrow); background-repeat: no-repeat; background-position: right 10px center; background-size: 10px 6px;
+  padding-right: 28px !important; cursor: pointer;
+}
+select:not([multiple]):not([size]):hover { border-color: var(--accent); }
+select option { background: var(--bg-card); color: var(--text); }

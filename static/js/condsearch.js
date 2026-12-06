@@ -65,7 +65,7 @@ function _csRender() {
     const n = r ? r.hits.length : (s.last_day && s.last_day[p.id] ? s.last_day[p.id].hits.length : null);
     return `<button type="button" class="cs-chip${p.id === _csSel ? ' on' : ''}" onclick="_csSelect('${p.id}')" title="${n ? '지금 ' + n + '종목' : '지금 잡힌 종목 없음'}">
       <span class="cs-kind cs-kind-${p.kind === '스윙' ? 'swing' : 'day'}">${p.kind}</span>
-      <b>${_csEsc(p.alias)}</b><span class="cs-n${n ? '' : ' cs-n-zero'}">${n || 0}</span></button>`;
+      <b>${_csEsc(p.alias)}</b>${n ? `<span class="cs-n">${n}</span>` : ''}</button>`;   // 12-06 0이면 숨김(결과 없는 날 0이 줄줄이)
   }).join('');
   document.getElementById('cs-presets').innerHTML = chips;
   _csBadge(s);

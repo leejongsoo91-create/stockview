@@ -76,8 +76,7 @@ function _drRender() {
       const nums = (x.src || []).filter(id => !String(id).startsWith('N'));
       return `<article class="dr-story"><h4><span class="dr-no">${i + 1}</span>${_drE(_drClean(x.title))} ${_drKind(x)}</h4>${x.move ? `<div class="dr-move">${_drE(x.move)}</div>` : ''}
         <p>${_drE(_drClean(x.body))}</p><p class="dr-kr">🇰🇷 ${_drE(_drClean(x.kr).replace(/^🇰🇷\s*/, ''))}</p>
-        ${news.length ? `<details class="dr-srcs"><summary>📰 출처 기사 ${news.length}건</summary><ul>${news.map(id => { const s2 = d.sources[id]; return `<li><a href="${_drE(s2.url)}" target="_blank" rel="noopener">${_drE(tko[id] || s2.title_ko || s2.title)}</a><small>${_drE(s2.source)} · ${_drE(s2.kst)}</small></li>`; }).join('')}</ul></details>` : ''}
-        ${nums.length ? _drSrcBtn(nums) : ''}</article>`; }).join('')}</section>`);
+        <div class="dr-story-f">${nums.length ? _drSrcBtn(nums) : ''}${news.length ? `<details class="dr-srcs"><summary>📰 출처 기사 ${news.length}건</summary><ul>${news.map(id => { const s2 = d.sources[id]; return `<li><a href="${_drE(s2.url)}" target="_blank" rel="noopener">${_drE(tko[id] || s2.title_ko || s2.title)}</a><small>${_drE(s2.source)} · ${_drE(s2.kst)}</small></li>`; }).join('')}</ul></details>` : ''}</div></article>`; }).join('')}</section>`);
     H.push(`<section class="dr-sec" id="dr-s-watch"><h3>오늘 볼 것 <small>내일 보고서가 채점</small></h3>${(R.watch || []).length ? `<ul class="dr-cal">${R.watch.map(w => `<li><b>${_drE(w.time)}</b><span>${_drE(_drClean(w.what))}<small class="dr-crit">✔ ${_drE(_drClean(w.criterion))}</small></span></li>`).join('')}</ul>` : '<p class="dr-sub">없음</p>'}</section>`);
   }
   if (!V2) {
