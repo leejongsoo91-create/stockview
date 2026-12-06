@@ -25,6 +25,8 @@ def bundle(d: str, rid: str) -> dict:
     V = json.load(open(os.path.join(d, 'verify.json'), encoding='utf-8'))
     p = os.path.join(d, 'claude_notes.json')
     notes = json.load(open(p, encoding='utf-8')) if os.path.exists(p) else {}
+    p = os.path.join(d, 'report.md')
+    report_md = open(p, encoding='utf-8').read() if os.path.exists(p) else ''
     p = os.path.join(d, 'worklog.md')
     worklog = open(p, encoding='utf-8').read() if os.path.exists(p) else ''
 
@@ -36,6 +38,8 @@ def bundle(d: str, rid: str) -> dict:
                     ids[x['id']] = x
     # 보고서에서 쓴 근거만 (기사 정리 칸 포함)
     used = set(V.get('used') or [])
+    for st in R.get('stories', []):
+        used.update(st.get('src') or [])
     for a in R.get('articles', []):
         for it in a.get('items', []):
             used.add(it.get('src'))
@@ -43,8 +47,9 @@ def bundle(d: str, rid: str) -> dict:
     for k in sorted(x for x in used if x in ids):
         o = ids[k]
         if k.startswith('N'):
-            sources[k] = {'t': 'news', 'title': o.get('title'), 'source': o.get('source'), 'kst': o.get('kst'),
-                          'url': o.get('url'), 'summary': o.get('summary'), 'market': o.get('market')}
+            sources[k] = {'t': 'news', 'title': o.get('title'), 'title_ko': (R.get('titles_ko') or {}).get(k),
+                          'source': o.get('source'), 'kst': o.get('kst'), 'url': o.get('url'),
+                          'summary': o.get('summary') or o.get('lead'), 'market': o.get('market')}
         elif k.startswith('I'):
             sources[k] = {'t': 'num', 'label': f"{o.get('name')} {o.get('value')} ({o.get('change_pct')}%)"}
         elif k.startswith('S'):
@@ -64,6 +69,7 @@ def bundle(d: str, rid: str) -> dict:
     trust = {'claims': V.get('claims'), 'no_src': len(V.get('no_src', [])), 'bad_src': len(V.get('bad_src', [])),
              'nums_bad': len(nb), 'nums_checked': [{'num': x[1], 'text': x[2], 'note': notes.get(x[1])} for x in V.get('nums_bad', [])],
              'kinds': V.get('kinds'), 'used': len(V.get('used', [])),
+             'card': V.get('card'), 'repeats': V.get('repeats'), 'long_sents': (V.get('long_sents') or [])[:10],
              'used_news': sum(1 for x in V.get('used', []) if str(x).startswith('N')), 'news_total': len(F.get('news', []))}
     kind = rid.rsplit('-', 1)[1]
     return {
@@ -71,7 +77,7 @@ def bundle(d: str, rid: str) -> dict:
         'title': ('🌅 아침 시황' if kind == 'morning' else '🌙 국내 마감·미장 전') + f" {rid[5:7].lstrip('0')}/{rid[8:10].lstrip('0')}",
         'headline': R.get('headline'), 'made_at': datetime.now(KST).isoformat(timespec='minutes'),
         'basis': F.get('note'), 'writer': 'Gemini', 'checker': 'Claude',
-        'report': R, 'sources': sources, 'trust': trust, 'worklog': worklog,
+        'report': R, 'sources': sources, 'trust': trust, 'worklog': worklog, 'report_md': report_md,
         'market': {'indices': F.get('indices'), 'sectors': F.get('sector_etf_us'),
                    'breadth': F.get('breadth'), 'fear_greed': F.get('fear_greed')},
     }
