@@ -3078,6 +3078,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const _views = ['home','screener','heatmap','chart','news','brief','earnings','watchlist','portfolio','cond'];
   if (_hash && _views.includes(_hash)) switchView(_hash);
   else if (/^dr(-|$)/.test(_hash) && typeof openDailyReport === 'function') openDailyReport(_hash.slice(3) || null);   // 🌅 데일리 리포트 (텔레그램 링크)
+  else if (new URLSearchParams(location.search).has('dr') && typeof openDailyReport === 'function') {
+    // on-stock.com/?dr=<id> — 로그인 화면을 거치면 #는 사라질 수 있어 텔레그램 링크는 ?dr= 로 보낸다 (12-06)
+    openDailyReport(new URLSearchParams(location.search).get('dr') || null);
+  }
 
   // 글로벌 검색 초기화
   initGlobalSearch();
