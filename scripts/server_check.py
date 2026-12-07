@@ -9,6 +9,8 @@
   kr-close  평일 16:40 KST   국내 장 마감 — 애프터 표시, KRX 전용 종목은 KRX 종가, 오늘 거래대금·투자자 순매수, 하락 종목 존재
   us-pre    평일 04:40 뉴욕  미국 프리 — 프리 표시, 등락 = 전일 종가 대비
   us-after  평일 16:40 뉴욕  미국 장 마감 — 애프터 표시, 등락 = 전일 종가 대비, 오늘 시장 거래 저장, 하락 종목 존재
+  login     15분마다(12-08)  로그인 페이지(Authelia)만 — 상태가 바뀔 때만 기록·텔레그램(멈춤 ❌ / 되살아남 ✅).
+            12-07 08:40~12-08 01:36 로그인이 17시간 멈췄는데 위 점검이 하루 4번뿐이라 늦게 알았음
 휴장일(그날 체결이 없으면)은 ❌ 대신 "휴장"으로 기록한다.
 모든 점검에 공통: 뉴스·리포트·종목 뉴스 중 영어 제목인데 한글 번역이 없는 것 0건 (11-28, 휴장일에도 확인), 로그인 페이지 살아 있음(11-29, SV_LOGIN_URL), KIS 조회가 연속 실패 중이 아님(11-30).
 
@@ -43,7 +45,7 @@ PCT_TOL = 0.06      # 등락률 비교 허용 오차(%p) — 반올림
 PRICE_TOL = 0.02    # 서버 가격 vs 네이버 원본 허용 차이(2%) — 시간외는 서버가 2분마다 받아 몇 분 늦을 수 있음
 MODES = {"kr-pre": "🇰🇷 국내 프리", "kr-close": "🇰🇷 국내 장 마감", "us-pre": "🇺🇸 미국 프리", "us-after": "🇺🇸 미국 장 마감"}
 
-LABELS = {**MODES, "backup": "💾 데이터 백업", "offsite": "☁️ 집 밖 백업"}   # 기록에 나오는 이름 — backup은 감시 CT의 backup_home.py pull이 남긴다 (12-02)
+LABELS = {**MODES, "login": "🔐 로그인 페이지", "backup": "💾 데이터 백업", "offsite": "☁️ 집 밖 백업"}   # 기록에 나오는 이름 — backup은 감시 CT의 backup_home.py pull이 남긴다 (12-02)
 # 예정 시각 (시간대, 시, 분, 평일만, 늦어도 되는 분) — report()가 기록이 끊겼는지(감시 CT·타이머가 멈췄는지) 본다
 SCHED = {"kr-pre": (KST, 8, 25, True, 30), "kr-close": (KST, 16, 40, True, 30),
          "us-pre": (NY, 4, 40, True, 30), "us-after": (NY, 16, 40, True, 30), "backup": (KST, 5, 40, False, 60),
@@ -389,6 +391,36 @@ def run(mode: str, send: bool) -> int:
     return 0 if status in ("ok", "holiday") else 1
 
 
+def run_login(send: bool) -> int:
+    """12-08: 로그인 페이지만 15분마다. 기록·텔레그램은 지난번과 상태가 다를 때만(계속 멈춰 있어도 한 번만 알림)."""
+    now = datetime.now(KST)
+    ch = Check()
+    check_login(ch)
+    if not ch.items:
+        print("SV_LOGIN_URL 없음 — 건너뜀")
+        return 0
+    ok = ch.items[0]["ok"]
+    status = "ok" if ok else "fail"
+    prev = None
+    try:
+        for ln in open(log_path(), encoding="utf-8"):
+            if '"mode": "login"' in ln:
+                prev = json.loads(ln)["status"]
+    except OSError:
+        pass
+    text = (f"{'✅ [StockView 점검] 로그인 페이지 되살아남' if ok else '❌ [StockView 점검] 로그인 페이지 멈춤'} {now:%m-%d %H:%M}\n"
+            f"{ch.items[0]['detail']}" + ("" if ok else "\n→ 집 서버 콘솔: systemctl status authelia (결정 011 「멈춤 사고」 참고)"))
+    print(text)
+    if status != (prev or "ok"):
+        rec = {"ts": now.isoformat(timespec="seconds"), "mode": "login", "status": status,
+               "summary": "되살아남" if ok else ch.items[0]["detail"], "items": ch.items}
+        with open(log_path(), "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        if send:
+            telegram(text)
+    return 0 if ok else 1
+
+
 def missing(recs: list, now: datetime) -> list[str]:
     """가장 최근 예정 시각에 기록이 없는 점검. 백업은 기록이 한 번도 없으면 새 도구 설치 전으로 보고 따로 안내한다."""
     out = []
@@ -452,6 +484,8 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     if "--report" in args:
         sys.exit(report("--all" in args))
+    if args and args[0] == "login":
+        sys.exit(run_login("--telegram" in args))
     if not args or args[0] not in MODES:
         sys.exit(__doc__)
     sys.exit(run(args[0], "--telegram" in args))
