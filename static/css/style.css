@@ -20,7 +20,9 @@
   --accent2:    #388bfd;
   --header-h:   48px;
   --tape-h:     28px;
-  --rail-w:     64px;   /* 오른쪽 탭 아이콘 막대 폭 (11-23) */
+  --rail-w:     0px;    /* 옛 오른쪽 아이콘 막대 폭 — 12-08 왼쪽 메뉴로 옮겨 0 (조건검색 옆 패널 등이 이 값을 씀) */
+  --side-w:     200px;  /* 왼쪽 글자 메뉴 폭 (12-08 시안 D) */
+  --pv: #a78bfa; --pv-bg: rgba(167,139,250,.13); --pv-bg2: rgba(167,139,250,.05); --pv-line: rgba(167,139,250,.28); --pv-ink: #d9ccff;   /* 보라 (12-08) */
   --chart-canvas:      #161b22;  /* Lightweight Charts 캔버스(항상 어두움)와 같은 색 — 지표 가이드 예시 그림 배경 */
   --chart-canvas-text: #e6edf3;
   --chart-canvas-hot:  #ffa64d;  /* 차트 캔버스 위 강조(평소 2배 이상 거래) — 캔버스가 늘 어두워 양쪽 테마 같은 값 */
@@ -33,12 +35,13 @@
   --nc-econ: #ffa657; --nc-world: #d2a8ff; --nc-tech: #79c0ff; --nc-energy: #e3b341; --nc-policy: #7ee787; --nc-sports: #56d4dd; --nc-general: #b1bac4;
 }
 body.light-theme {
+  --pv: #7a4fd6; --pv-bg: #efe9fb; --pv-bg2: #f7f4fd; --pv-line: #e4dcf6; --pv-ink: #3b2a75;
   --bg:         #f5f6fa;
   --bg-card:    #ffffff;
   --bg-input:   #eaedf1;
   --border:     #d0d7de;
   --text:       #1f2328;
-  --muted:      #636c76;
+  --muted:      #555e69;   /* 12-07 #636c76 → 한 단계 진하게(가독성) */
   --green:      #1a7f37;
   --green-bg:   rgba(26,127,55,.12);
   --red:        #cf222e;
@@ -64,7 +67,8 @@ html { font-size: 13px; }
 body {
   background: var(--bg);
   color: var(--text);
-  font-family: -apple-system, 'Segoe UI', sans-serif;
+  font-family: 'Pretendard Variable', Pretendard, -apple-system, 'Segoe UI', 'Malgun Gothic', sans-serif;   /* 12-07 Pretendard(사용자 선택) */
+  font-variant-numeric: tabular-nums;
   min-height: 100vh;
   overflow-x: hidden;
 }
@@ -208,45 +212,49 @@ a.theme-btn { text-decoration: none; }   /* 로그아웃 링크도 버튼처럼 
 
 /* ── 탭 메뉴 (11-23) ── 데스크톱: 헤더 아래 오른쪽 아이콘 막대, 이름은 마우스·키보드 초점에 말풍선
    휴대폰(760px 이하): 화면 아래 탭 막대 — 홈·종목검색·차트·뉴스·관심종목 + 더보기(히트맵·브리핑·실적발표·포트폴리오) */
-#main-nav {
-  position: fixed; top: var(--header-h); right: 0; bottom: 0; width: var(--rail-w); z-index: 90;
-  display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 0;
-  background: var(--bg-card); border-left: 1px solid var(--border);
+#main-nav {   /* 12-08 시안 D: 왼쪽 글자 메뉴 — 묶음 이름 + 아이콘·이름, 지금 메뉴는 보라 */
+  position: fixed; top: var(--header-h); left: 0; bottom: 0; width: var(--side-w); z-index: 90;
+  display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 8px 10px 16px; overflow-y: auto;
+  background: var(--bg-card); border-right: 1px solid var(--border);
 }
-#ticker-tape { margin-right: var(--rail-w); }
+#ticker-tape { margin-left: var(--side-w); }
+.nav-grp { font-size: 12px; font-weight: 700; color: var(--muted); letter-spacing: .02em; margin: 14px 10px 4px; }
+.nav-grp:first-child { margin-top: 6px; }
+.nav-btn[hidden] { display: none !important; }
 .nav-btn, .nav-btn-more {
-  position: relative; width: 44px; height: 44px; border-radius: 10px; flex-shrink: 0;
-  display: flex; align-items: center; justify-content: center; color: var(--muted);
+  position: relative; height: 40px; border-radius: 8px; flex-shrink: 0; padding: 0 10px; gap: 10px;
+  display: flex; align-items: center; justify-content: flex-start; color: var(--text);
   transition: color .15s, background .15s;
 }
-.nav-ico { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.nav-ico { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .nav-btn:hover, .nav-btn:focus-visible { color: var(--text); background: var(--bg-input); }
-.nav-btn.active { color: var(--accent); background: var(--bg-input); }
-.nav-btn.active::before { content: ""; position: absolute; right: -10px; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--accent); }
-.nav-label {   /* 데스크톱: 아이콘 왼쪽 말풍선 */
-  position: absolute; right: calc(100% + 10px); top: 50%; transform: translateY(-50%);
-  background: var(--text); color: var(--bg); font-size: 12.5px; font-weight: 600; white-space: nowrap;
-  padding: 5px 10px; border-radius: 6px; pointer-events: none; opacity: 0; transition: opacity .12s;
-}
-.nav-label::after { content: ""; position: absolute; right: -5px; top: 50%; transform: translateY(-50%); border: 5px solid transparent; border-right: 0; border-left-color: var(--text); }
-.nav-btn:hover .nav-label, .nav-btn:focus-visible .nav-label { opacity: 1; }
-.nav-btn .wl-count-badge { position: absolute; top: 2px; right: 0; margin: 0; font-size: 9.5px; line-height: 15px; padding: 0 4px; }
-.nav-sep { width: 28px; height: 1px; background: var(--border); margin: 6px 0; flex-shrink: 0; }
+.nav-btn.active { color: var(--pv-ink); background: var(--pv-bg); font-weight: 700; }
+.nav-btn.active .nav-ico { color: var(--pv); }
+.nav-btn.active::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--pv); }
+.nav-label { font-size: 15px; white-space: nowrap; }   /* 데스크톱: 아이콘 옆 글자 (12-08, 옛 말풍선 대신) */
+.nav-btn .wl-count-badge { margin-left: auto; font-size: 11px; line-height: 17px; padding: 0 6px; }
+.nav-sep { display: none; }
 .nav-btn-more, .nav-more-sheet { display: none; }
 @media (max-width: 760px) {
   #main-nav {
-    top: auto; left: 0; width: auto; height: calc(58px + env(safe-area-inset-bottom)); flex-direction: row;
-    justify-content: space-around; gap: 0; padding: 0 4px env(safe-area-inset-bottom);
-    border-left: 0; border-top: 1px solid var(--border);
+    top: auto; left: 0; right: 0; width: auto; height: calc(58px + env(safe-area-inset-bottom)); flex-direction: row;
+    justify-content: space-around; align-items: center; gap: 0; padding: 0 4px env(safe-area-inset-bottom); overflow: visible;
+    border-right: 0; border-top: 1px solid var(--border);
   }
-  #ticker-tape { margin-right: 0; }
-  .nav-sep, .nav-btn.nav-more { display: none; }
-  .nav-btn, .nav-btn-more { display: flex; flex: 1; flex-direction: column; gap: 2px; width: auto; height: 54px; border-radius: 8px; }
+  #ticker-tape { margin-left: 0; }
+  .nav-grp, .nav-sep, .nav-btn.nav-more { display: none; }
+  .nav-btn, .nav-btn-more { display: flex; flex: 1; flex-direction: column; justify-content: center; gap: 2px; width: auto; height: 54px; padding: 0; border-radius: 8px; color: var(--muted); }
+  /* 아래 막대 순서는 예전 그대로: 홈·종목검색·차트·뉴스·관심종목·더보기 (12-08 메뉴 묶음 순서와 다름) */
+  .nav-btn[data-view="home"] { order: 1; } .nav-btn[data-view="screener"] { order: 2; } .nav-btn[data-view="chart"] { order: 3; }
+  .nav-btn[data-view="news"] { order: 4; } .nav-btn[data-view="watchlist"] { order: 5; } .nav-btn-more { order: 6; }
+  .nav-ico { width: 22px; height: 22px; }
+  .nav-btn.active { background: none; }
   .nav-btn.active::before { display: none; }
-  .nav-btn-more.active { color: var(--accent); }
-  .nav-label { position: static; transform: none; opacity: 1; background: none; color: inherit; font-size: 10.5px; font-weight: 500; padding: 0; }
-  .nav-label::after { display: none; }
-  .nav-btn .wl-count-badge { top: 2px; right: calc(50% - 22px); }
+  .nav-btn-more.active { color: var(--pv); }
+  .nav-label { font-size: 10.5px; font-weight: 500; }
+  .nav-btn.active .nav-label { color: var(--pv); font-weight: 700; }
+  .nav-btn.active .nav-ico { background: var(--pv-bg); border-radius: 10px; padding: 2px 10px; width: 42px; box-sizing: content-box; }
+  .nav-btn .wl-count-badge { position: absolute; top: 2px; right: calc(50% - 22px); margin: 0; font-size: 9.5px; line-height: 15px; padding: 0 4px; }
   .nav-btn-more { position: relative; }
   .nav-btn-more .wl-count-badge { position: absolute; top: 2px; right: calc(50% - 22px); margin: 0; font-size: 9.5px; line-height: 15px; padding: 0 4px; }   /* 🎯 조건검색 수 (11-27) */
   .nav-more-sheet:not([hidden]) {
@@ -259,11 +267,11 @@ a.theme-btn { text-decoration: none; }   /* 로그아웃 링크도 버튼처럼 
 }
 
 /* ── 메인 레이아웃 ─────────────────────────────────────────────────────────── */
-main { padding: 20px calc(20px + var(--rail-w)) 20px 20px; max-width: calc(2000px + var(--rail-w)); margin: 0 auto; }   /* 오른쪽은 탭 아이콘 막대 자리 · 12-06 1600→2000 (큰 화면 좌우 여백) */
+main { padding: 0 20px 20px calc(20px + var(--side-w)); max-width: calc(1840px + var(--side-w)); margin: 0 auto; }   /* 12-08 왼쪽 메뉴 자리 (옛: 오른쪽 아이콘 막대)   /* 오른쪽은 탭 아이콘 막대 자리 · 12-06 1600→2000 · 12-07 2000→1840 (넓은 모니터에서 너무 퍼짐, 사용자 예시 확인) */
 .view { display: none; }
 .view.active { display: block; }
 @media (max-width: 760px) {
-  main { padding: 10px 10px calc(72px + env(safe-area-inset-bottom)); }   /* 아래는 탭 막대 자리 */
+  main { padding: 0 10px calc(72px + env(safe-area-inset-bottom)); }   /* 아래는 탭 막대 자리 */
 }
 
 /* ── HOME — 시장 상태 바 (슬림) ─────────────────────────────────────────── */
@@ -1441,7 +1449,7 @@ main { padding: 20px calc(20px + var(--rail-w)) 20px 20px; max-width: calc(2000p
   body.cs-dock { --cs-dock-w: clamp(380px, 30vw, 520px); }
   body.cs-dock #view-cond { display: block; position: fixed; top: var(--cs-top, 96px); right: var(--rail-w); bottom: 0; width: var(--cs-dock-w);
     overflow: auto; padding: 0 12px 16px; background: var(--bg); border-left: 1px solid var(--border); z-index: 40; }
-  body.cs-dock main { padding-right: calc(20px + var(--rail-w) + var(--cs-dock-w)); max-width: calc(2000px + var(--rail-w) + var(--cs-dock-w)); }
+  body.cs-dock main { padding-right: calc(20px + var(--rail-w) + var(--cs-dock-w)); max-width: calc(1840px + var(--side-w) + var(--cs-dock-w)); }
   body.cs-dock .cs-dock-close { display: inline-block; }
   body.cs-dock #view-cond table { font-size: 12.5px; }
 }
@@ -2638,8 +2646,8 @@ main { padding: 20px calc(20px + var(--rail-w)) 20px 20px; max-width: calc(2000p
   padding-bottom: 0;
 }
 .news-subtab {
-  padding: 8px 20px;
-  font-size: 13.5px;
+  padding: 10px 22px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--muted);
   border: none;
@@ -2811,20 +2819,20 @@ main { padding: 20px calc(20px + var(--rail-w)) 20px 20px; max-width: calc(2000p
 /* ── NEWS — 개편 레이아웃: 분야 탭·주요 뉴스·한 줄 목록·오른쪽 요약 (11-22) ── */
 .nx-cats { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin: 2px 0 12px; overflow-x: auto; scrollbar-width: none; }
 .nx-cats::-webkit-scrollbar { display: none; }
-.nx-cat { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); padding: 9px 14px; font-size: 14px; cursor: pointer; white-space: nowrap; }
+.nx-cat { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); padding: 10px 16px; font-size: 15px; cursor: pointer; white-space: nowrap; }
 .nx-cat b { font-weight: 500; font-size: 11px; opacity: .65; margin-left: 4px; }
 .nx-cat:hover { color: var(--text); }
 .nx-cat.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
-.nx-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 16px; }
+.nx-tools { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 16px; }
 .nx-seg { display: inline-flex; background: var(--bg-input); border-radius: 8px; padding: 2px; }
-.nx-seg button { background: none; border: 0; color: var(--muted); font-size: 12px; padding: 5px 10px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+.nx-seg button { background: none; border: 0; color: var(--muted); font-size: 14px; padding: 8px 14px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
 .nx-seg button:hover { color: var(--text); }
 .nx-seg button.on, .nx-seg button.active { background: var(--bg-card); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.25); }
 #nx-sent button[data-sentiment="positive"].on { color: var(--up); }
 #nx-sent button[data-sentiment="negative"].on { color: var(--down); }
-.nx-tools #news-src-filter { margin-left: 0; border-radius: 8px; padding: 6px 10px; }
+.nx-tools #news-src-filter { margin-left: 0; border-radius: 8px; padding: 6px 10px; font-size: 14px; height: 36px; }   /* 12-07 버튼 키움 */
 .nx-search { margin-left: auto; display: flex; align-items: center; }
-.nx-search .news-kw-input { margin-left: 0; width: 220px; border-radius: 8px; }
+.nx-search .news-kw-input { margin-left: 0; width: 220px; border-radius: 8px; font-size: 14px; height: 36px; }
 .nx-grid { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 20px; align-items: start; }
 .nx-grid.no-side { grid-template-columns: minmax(0, 1fr); }
 .nx-grid.no-side .nx-side { display: none; }
@@ -3037,6 +3045,7 @@ span.sv-date > button:disabled { opacity: .3; cursor: default; }
 .sv-date .sv-date-b { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; cursor: pointer;
   border-left: 1px solid var(--border); border-right: 1px solid var(--border); }
 .sv-date .sv-date-b:hover { color: var(--accent); }
+.nx-tools .sv-date { height: 36px; } .nx-tools .sv-date .sv-date-b { font-size: 14.5px; } .nx-tools span.sv-date > button { width: 32px; }   /* 12-07 뉴스 탭 버튼 키움 */
 .sv-date .sv-date-b input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; margin: 0; }
 .nx-date button, .nx-archive-bar button { background: var(--bg-input); border: 1px solid var(--accent); color: var(--accent); border-radius: 8px; font-size: 12px; padding: 4px 10px; cursor: pointer; }
 .nx-archive-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; background: var(--bg-card); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px; padding: 9px 12px; margin-bottom: 14px; font-size: 13px; }
@@ -3171,7 +3180,7 @@ body.light-theme .disclosure-card:hover { background: var(--bg-input); }
 /* 두 칸(PC) — 휴대폰은 칸 상자를 풀어 원래 순서 */
 .dr-cols { display: flex; flex-direction: column; }
 .dr-main, .dr-side { display: contents; }
-#dr-s-judge { order: 1; } #dr-s-story { order: 2; } #dr-s-watch { order: 3; } #dr-s-scored { order: 4; }
+#dr-s-judge { order: 1; } #dr-s-story { order: 2; } #dr-s-usboard, #dr-s-ussec, #dr-s-bigtech, #dr-s-crypto { order: 2; } #dr-s-watch { order: 3; } #dr-s-scored { order: 4; }
 #dr-s-chg { order: 5; } #dr-s-sec { order: 6; } #dr-s-cal { order: 7; } #dr-s-trust { order: 8; }
 #dr-panel { container-type: inline-size; }   /* 두 칸 기준 = 리포트가 받은 폭(조건검색 칸을 열면 좁아짐), 화면 폭 아님 */
 @container (min-width: 1060px) {
@@ -4348,3 +4357,92 @@ select:not([multiple]):not([size]) {
 }
 select:not([multiple]):not([size]):hover { border-color: var(--accent); }
 select option { background: var(--bg-card); color: var(--text); }
+
+/* 데일리 리포트 · 미국 업종별 흐름 (12-07) */
+.dr-usec { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; background: var(--bg-card); }
+.dr-usec-h { display: flex; align-items: baseline; gap: 8px; font-size: 16px; font-weight: 700; }
+.dr-usec-h small { font-size: 12px; font-weight: 500; color: var(--muted); background: var(--bg-input); border-radius: 999px; padding: 1px 8px; }
+.dr-usec-m { font-size: 13px; color: var(--muted); margin-top: 3px; }
+.dr-usec p { margin: 8px 0 4px; line-height: 1.55; }
+.dr-usec-a { font-size: 14px; line-height: 1.5; padding-top: 6px; margin-top: 6px; border-top: 1px dashed var(--border); }
+.dr-usec-a a { color: var(--accent); text-decoration: none; } .dr-usec-a small { color: var(--muted); }
+.dr-usec-q { font-size: 13.5px; color: var(--muted); line-height: 1.8; }
+
+/* 데일리 리포트 읽기 쉽게 (12-07): 문장마다 줄, 첫 문장 굵게 */
+.dr-body p { margin: 0 0 6px !important; }
+.dr-body p.dr-lead { font-weight: 650; }
+.dr-body b.up, .dr-kr b.up { color: var(--up, #d61f2c); font-weight: 700; }
+.dr-body b.down, .dr-kr b.down { color: var(--down, #1d5fd6); font-weight: 700; }
+
+/* 데일리 리포트 · 칸(챕터) 구분 (12-07): 칸마다 카드 + 색 띠 + 아이콘 머리 */
+.dr-sec { --sec-c: var(--accent); margin-top: 18px; background: var(--bg-card); border: 1px solid var(--border); border-top: 4px solid var(--sec-c);
+  border-radius: 14px; padding: 0 16px 14px; box-shadow: 0 1px 3px rgba(0,0,0,.05); }
+.dr-sec h3 { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; margin: 0 -16px 12px; padding: 12px 16px 10px;
+  border-bottom: 1px solid var(--border); border-radius: 10px 10px 0 0; background: color-mix(in srgb, var(--sec-c) 9%, transparent); }
+.dr-sec h3::before { content: var(--sec-i, ''); }
+.dr-sec h3 small { font-size: 13px; }
+#dr-s-judge  { --sec-c: #2f6fde; }   /* 제목에 🇰🇷가 이미 있음 */
+#dr-s-story  { --sec-c: #7a4fd6; --sec-i: '📰'; }
+#dr-s-ussec  { --sec-c: #0f9d8a; --sec-i: '🇺🇸'; }
+#dr-s-usboard { --sec-c: #1d4ed8; --sec-i: '🇺🇸'; }
+#dr-s-bigtech { --sec-c: #4b5563; --sec-i: '💻'; }
+#dr-s-crypto  { --sec-c: #f59e0b; --sec-i: '₿'; }
+#dr-s-watch  { --sec-c: #e08a00; --sec-i: '👀'; }
+#dr-s-scored { --sec-c: #5b6b7f; --sec-i: '✅'; }
+#dr-s-chg    { --sec-c: #d6457a; --sec-i: '🔄'; }
+#dr-s-sec    { --sec-c: #1f8f4e; --sec-i: '📊'; }
+#dr-s-cal    { --sec-c: #8a6d3b; --sec-i: '🗓'; }
+#dr-s-trust  { --sec-c: #5b6b7f; --sec-i: '🧾'; }
+#dr-s-why, #dr-s-link, #dr-s-mov, #dr-s-art { --sec-c: #5b6b7f; }
+.dr-sec .dr-story:last-child { border-bottom: 0; margin-bottom: 0; padding-bottom: 0; }
+.dr-sec .dr-kr, .dr-sec .dr-usec { background: var(--bg); }
+
+/* 데일리 리포트 · 미국 한눈에·빅테크·크립토 (12-07) */
+.dr-lead1 { font-weight: 650; margin: 4px 0 10px; }
+.dr-h4 { font-size: 15px; margin: 14px 0 6px; }
+.dr-mvl, .dr-btk { list-style: none; margin: 0; padding: 0; }
+.dr-mvl li, .dr-btk li { padding: 9px 0; border-top: 1px solid var(--border); }
+.dr-mvl li:first-child, .dr-btk li:first-child { border-top: 0; }
+.dr-mvl small { display: block; color: var(--muted); font-size: 14px; margin-top: 2px; }
+.dr-bt-h { display: flex; align-items: baseline; gap: 8px; font-size: 16px; }
+.dr-bt-h small { color: var(--muted); font-size: 13px; }
+.dr-btk p { margin: 4px 0 0; font-size: 15px; line-height: 1.55; }
+.dr-btc { font-size: 18px; margin: 2px 0 6px; }
+.dr-num small { display: block; font-size: 12px; color: var(--muted); }
+
+/* 데일리 리포트 · 짧게 (12-07): 지표 한 줄 표 · 접기 */
+.dr-tbl { width: 100%; border-collapse: collapse; font-size: 14.5px; }
+.dr-tbl tr { border-top: 1px solid var(--border); }
+.dr-tbl tr:first-child { border-top: 0; }
+.dr-tbl th { text-align: left; font-weight: 600; padding: 7px 6px 7px 0; white-space: nowrap; }
+.dr-tbl td { padding: 7px 0; vertical-align: middle; }
+.dr-tbl td.v { white-space: nowrap; padding-right: 8px; }
+.dr-tbl td .dr-pill { font-size: 12px; padding: 1px 7px; margin-right: 6px; }
+.dr-tbl td small { color: var(--muted); font-size: 12.5px; }
+@media (max-width: 600px) { .dr-tbl td small { display: block; margin-top: 2px; } .dr-tbl th { white-space: normal; } }
+.dr-fold { margin-top: 10px; }
+.dr-fold > summary { cursor: pointer; font-weight: 600; font-size: 15px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); list-style: none; }
+.dr-fold > summary::-webkit-details-marker { display: none; }
+.dr-fold > summary::after { content: ' ▾'; color: var(--muted); }
+.dr-fold[open] > summary::after { content: ' ▴'; }
+.dr-fold[open] > summary { margin-bottom: 8px; }
+
+.dr-more > summary { cursor: pointer; color: var(--accent); font-size: 14px; font-weight: 600; list-style: none; margin: 2px 0 6px; }
+.dr-more > summary::-webkit-details-marker { display: none; }
+.dr-more[open] > summary { display: none; }
+@media (max-width: 600px) { .dr-tbl td small { display: none; } }
+
+/* ── 페이지 머리 (12-08 시안 D, 보라) — 묶음 › 이름 + 제목 + 그 화면의 작은 탭(알약 모양) ── */
+.page-head { margin: 0 -20px 18px; padding: 14px 22px 12px; background: linear-gradient(90deg, var(--pv-bg), var(--pv-bg2)); border-bottom: 1px solid var(--pv-line); }
+.ph-crumb { font-size: 13px; color: var(--pv-ink); opacity: .75; }
+.ph-title { margin: 2px 0 0; font-size: 22px; font-weight: 800; color: var(--pv-ink); }
+.page-head.has-tabs .ph-tabs { margin-top: 12px; }
+.ph-tabs .news-subtab-bar { display: inline-flex; max-width: 100%; gap: 2px; margin: 0; padding: 3px; border: 0; border-radius: 10px; background: var(--pv-line); }
+.ph-tabs .news-subtab { padding: 7px 14px; font-size: 14.5px; color: var(--pv-ink); opacity: .8; border: 0; border-radius: 8px; margin: 0; }
+.ph-tabs .news-subtab:hover { opacity: 1; }
+.ph-tabs .news-subtab.active { opacity: 1; background: var(--bg-card); color: var(--pv-ink); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+@media (max-width: 760px) {
+  .page-head { margin: 0 -10px 12px; padding: 10px 12px; }
+  .ph-title { font-size: 19px; }
+  .ph-tabs .news-subtab { padding: 6px 11px; font-size: 13.5px; }
+}

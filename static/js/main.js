@@ -780,6 +780,7 @@ function switchView(name) {
   document.getElementById('view-' + name).classList.add('active');
   document.querySelector(`.nav-btn[data-view="${name}"]`).classList.add('active');
   _navMoreSync(name);
+  _pageHead(name);
 
   // 다른 탭으로 이동 시 각 탭 타이머 중지
   if (name !== 'screener' && typeof stopScreenerRefresh === 'function') {
@@ -2893,6 +2894,31 @@ function _renderNewsSide(list, base) {
 
 let _currentView = 'home';
 
+// ── 페이지 머리 (12-08 시안 D) — 묶음 › 이름, 제목, 그 화면의 작은 탭 줄을 머리 안으로 옮김(떠날 때 제자리로) ──
+const _PH = {
+  home: ['시장 보기', '🏠', '홈'], heatmap: ['시장 보기', '🗺', '히트맵'], chart: ['시장 보기', '📈', '차트'],
+  screener: ['종목 찾기', '🔎', '종목검색'], cond: ['종목 찾기', '🎯', '조건검색'],
+  news: ['정보', '📰', '뉴스'], brief: ['정보', '📊', '브리핑'], earnings: ['정보', '🗓', '실적발표'],
+  watchlist: ['내 투자', '⭐', '관심종목'], portfolio: ['내 투자', '💼', '포트폴리오'], paper: ['내 투자', '🧪', '모의투자'],
+};
+let _phMoved = null;   // [작은 탭 줄, 원래 자리 표시]
+function _pageHead(name) {
+  const h = document.getElementById('page-head');
+  if (!h) return;
+  const [g, ico, t] = _PH[name] || ['', '', name];
+  h.querySelector('.ph-crumb').textContent = g ? `${g} › ${t}` : '';
+  h.querySelector('.ph-title').textContent = `${ico} ${t}`;
+  if (_phMoved) { const [bar, mark] = _phMoved; mark.replaceWith(bar); _phMoved = null; }
+  const bar = document.querySelector(`#view-${name} .news-subtab-bar`);
+  if (bar) {
+    const mark = document.createComment('ph-tabs');
+    bar.replaceWith(mark);
+    h.querySelector('.ph-tabs').appendChild(bar);
+    _phMoved = [bar, mark];
+  }
+  h.classList.toggle('has-tabs', !!bar);
+}
+
 // ── 탭 메뉴 '더보기' (휴대폰 아래 탭 막대 — 히트맵·브리핑·실적발표·포트폴리오, 11-23) ──
 function _navMoreSync(name) {
   const isMore = !!document.querySelector(`.nav-btn.nav-more[data-view="${name}"]`);
@@ -2904,7 +2930,7 @@ function _toggleNavMore(open) {
   const sheet = document.getElementById('nav-more-sheet'), btn = document.getElementById('nav-more-btn');
   if (!sheet || !btn) return;
   if (!sheet.childElementCount) {   // 처음 열 때 원래 탭 버튼(아이콘·이름·배지)을 본떠 만든다 — 누르면 원래 버튼을 누른 것과 같음
-    document.querySelectorAll('.nav-btn.nav-more').forEach(o => {
+    document.querySelectorAll('.nav-btn.nav-more:not([hidden])').forEach(o => {   // 숨긴 탭(포트폴리오, 12-08) 빼고
       const b = document.createElement('button');
       b.dataset.view = o.dataset.view;
       b.className = o.classList.contains('active') ? 'active' : '';
@@ -3085,6 +3111,7 @@ function initSocketIO() {
 
 // ── 진입점 ───────────────────────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
+  _pageHead(_currentView);   // 처음 화면의 페이지 머리 (12-08)
   // 탭 클릭
   document.querySelectorAll('.nav-btn').forEach(btn => {
     btn.addEventListener('click', e => {

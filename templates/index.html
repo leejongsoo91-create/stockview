@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>StockView — 주식 분석</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
   <link rel="stylesheet" href="/static/css/style.css?v={{ asset_v }}">
   <script src="https://d3js.org/d3.v7.min.js"></script>
   <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
@@ -31,20 +32,22 @@
     <div class="tape-half tape-quotes"><div id="ticker-inner"></div></div>
   </div>
 
-  <!-- ③ 탭 메뉴 (11-23): 데스크톱 = 오른쪽 아이콘 막대(마우스·키보드 초점에 이름 말풍선), 휴대폰 = 아래 탭 막대(5개 + 더보기) -->
+  <!-- ③ 탭 메뉴 (12-08 시안 D): 데스크톱 = 왼쪽 글자 메뉴(묶음 이름 + 지금 메뉴 보라), 휴대폰 = 아래 탭 막대(5개 + 더보기). 포트폴리오는 아직 안 써서 숨김(사용자 12-08) -->
   <nav id="main-nav" aria-label="탭 메뉴">
+    <span class="nav-grp">시장 보기</span>
     <button class="nav-btn active" data-view="home" aria-label="홈"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span class="nav-label">홈</span></button>
-    <button class="nav-btn" data-view="screener" aria-label="종목검색"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M6 12h12M10 19h4"/></svg><span class="nav-label">종목검색</span></button>
-    <button class="nav-btn nav-more" data-view="cond" aria-label="조건검색"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="0.8"/></svg><span class="nav-label">조건검색</span></button>
     <button class="nav-btn nav-more" data-view="heatmap" aria-label="히트맵"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="10" rx="1"/><rect x="13" y="3" width="8" height="6" rx="1"/><rect x="13" y="11" width="8" height="10" rx="1"/><rect x="3" y="15" width="8" height="6" rx="1"/></svg><span class="nav-label">히트맵</span></button>
     <button class="nav-btn" data-view="chart" aria-label="차트"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16M17 4v16"/><rect x="5" y="8" width="4" height="7" rx="1"/><rect x="15" y="6" width="4" height="9" rx="1"/></svg><span class="nav-label">차트</span></button>
-    <span class="nav-sep"></span>
+    <span class="nav-grp">종목 찾기</span>
+    <button class="nav-btn" data-view="screener" aria-label="종목검색"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M6 12h12M10 19h4"/></svg><span class="nav-label">종목검색</span></button>
+    <button class="nav-btn nav-more" data-view="cond" aria-label="조건검색"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="0.8"/></svg><span class="nav-label">조건검색</span></button>
+    <span class="nav-grp">정보</span>
     <button class="nav-btn" data-view="news" aria-label="뉴스"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="15" height="16" rx="2"/><path d="M18 8h2a1 1 0 0 1 1 1v9a2 2 0 0 1-2 2M7 8h7M7 12h7M7 16h4"/></svg><span class="nav-label">뉴스</span></button>
     <button class="nav-btn nav-more" data-view="brief" aria-label="브리핑"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span class="nav-label">브리핑</span></button>
     <button class="nav-btn nav-more" data-view="earnings" aria-label="실적발표"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M9 15l2 2 4-4"/></svg><span class="nav-label">실적발표</span></button>
-    <span class="nav-sep"></span>
+    <span class="nav-grp">내 투자</span>
     <button class="nav-btn" data-view="watchlist" aria-label="관심종목"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z"/></svg><span class="nav-label">관심종목</span> <span id="wl-count" class="wl-count-badge" style="display:none"></span></button>
-    <button class="nav-btn nav-more" data-view="portfolio" aria-label="포트폴리오"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 13h18"/></svg><span class="nav-label">포트폴리오</span> <span id="pt-count" class="wl-count-badge" style="display:none"></span></button>
+    <button class="nav-btn nav-more" data-view="portfolio" hidden aria-label="포트폴리오"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 13h18"/></svg><span class="nav-label">포트폴리오</span> <span id="pt-count" class="wl-count-badge" style="display:none"></span></button>
     <button class="nav-btn nav-more" data-view="paper" aria-label="모의투자"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l5-5 4 4 8-8"/><path d="M15 8h5v5"/><circle cx="5" cy="20" r="1"/></svg><span class="nav-label">모의투자</span></button>
     <button class="nav-btn-more" id="nav-more-btn" aria-label="더보기" aria-expanded="false" onclick="_toggleNavMore()"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg><span class="nav-label">더보기</span></button>
   </nav>
@@ -53,6 +56,8 @@
 
   <!-- ④ 메인 컨텐츠 -->
   <main>
+    <!-- 페이지 머리 (12-08 시안 D): 묶음 › 이름 + 제목 + 그 화면의 작은 탭(main.js _pageHead가 채움) -->
+    <div id="page-head" class="page-head"><div class="ph-crumb"></div><h1 class="ph-title"></h1><div class="ph-tabs"></div></div>
 
     <!-- ─── HOME ─────────────────────────────────────────────────────── -->
     <div id="view-home" class="view active">
@@ -721,11 +726,11 @@
     <div id="view-news" class="view">
       <!-- 서브탭: News / Reports / 공시 -->
       <div class="news-subtab-bar">
-        <button class="news-subtab active" data-subtab="news">📰 뉴스</button>
-        <button class="news-subtab" data-subtab="dr">🌅 데일리 리포트</button>
-        <button class="news-subtab" data-subtab="reports">📋 리포트</button>
-        <button class="news-subtab" data-subtab="disclosures">📢 공시</button>
-        <button class="news-subtab" data-subtab="broker">🏦 증권사 리포트</button>
+        <button class="news-subtab active" data-subtab="news">📰 전체 뉴스</button>
+        <button class="news-subtab" data-subtab="dr">🌅 일일 시황 리포트</button>
+        <button class="news-subtab" data-subtab="reports">🇺🇸 미국 공시</button>
+        <button class="news-subtab" data-subtab="disclosures">📢 국내 공시</button>
+        <button class="news-subtab" data-subtab="broker">🏦 국내 증권사 리포트</button>
       </div>
 
       <!-- News 패널 -->
