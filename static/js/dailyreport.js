@@ -16,6 +16,16 @@ function _drPct(v) {
   if (!isFinite(x)) return _drE(v);
   return `<span class="${x > 0 ? 'up' : x < 0 ? 'down' : ''}">${x > 0 ? '▲' : x < 0 ? '▼' : ''}${Math.abs(x).toFixed(2)}%</span>`;
 }
+// 읽기 쉽게(12-07): 문장마다 줄 나눔 + 첫 문장(무슨 일) 굵게 + 등락 숫자 색
+const _drNum = h => h.replace(/([+−\-]\d[\d,]*(?:\.\d+)?%)/g, m => `<b class="${m[0] === '+' ? 'up' : 'down'}">${m}</b>`)
+  .replace(/(\d[\d,]*(?:\.\d+)?%)\s*(급등|상승|올라|올랐|뛰었|강세|반등)/g, '<b class="up">$1</b> $2')
+  .replace(/(\d[\d,]*(?:\.\d+)?%)\s*(급락|하락|내려|내렸|밀려|밀렸|약세|떨어)/g, '<b class="down">$1</b> $2');
+const _drKr = x => x && x.kr ? `<p class="dr-kr">🇰🇷 ${_drNum(_drE(_drClean(x.kr).replace(/^🇰🇷\s*/, '')))}</p>` : '';
+function _drBody(t) {
+  const ss = _drClean(t || '').split(/(?<=[다요음함됨임])\.\s+/).map(x => x.trim()).filter(Boolean).map((x, i, a) => x + (i < a.length - 1 || /[.!?]$/.test(x) ? (/[.!?]$/.test(x) ? '' : '.') : ''));
+  const p = (x, i) => `<p class="${i === 0 ? 'dr-lead' : ''}">${_drNum(_drE(x))}</p>`;
+  return `<div class="dr-body">${ss.slice(0, 2).map(p).join('')}${ss.length > 2 ? `<details class="dr-more"><summary>더 보기</summary>${ss.slice(2).map((x, i) => p(x, i + 2)).join('')}</details>` : ''}</div>`;
+}
 // 근거 버튼: 기사 수만 세고, 숫자 근거만 있으면 「📊 자료」
 function _drSrcBtn(src) {
   const ids = (Array.isArray(src) ? src : src ? [src] : []).filter(Boolean);
@@ -46,6 +56,9 @@ function _drRender() {
   const d = _drCur, R = d.report || {}, T = d.trust || {}, M = d.market || {};
   const I = {}; (M.indices || []).forEach(x => { I[x.name] = x; });
   const idx = (n, l) => I[n] ? `<div class="dr-num"><span>${_drE(l)}</span><b>${Number(I[n].value).toLocaleString('en-US')}</b>${_drPct(I[n].change_pct)}</div>` : '';
+  // 저녁판(12-07): 외국인 순매수 카드 — 오늘 잠정(없으면 오늘 확정)
+  const flow = mk => { const f = (M.kr_flow || []).filter(x => x.market === mk && x.date === d.date).sort((a, b) => (a.kind === '확정') - (b.kind === '확정'))[0];
+    return f ? `<div class="dr-num"><span>${mk === 'KOSPI' ? '코스피' : '코스닥'} 외국인</span><b class="${f.foreign >= 0 ? 'up' : 'down'}">${f.foreign > 0 ? '+' : ''}${Number(f.foreign).toLocaleString('en-US')}억</b><small>기관 ${f.institution > 0 ? '+' : ''}${Number(f.institution).toLocaleString('en-US')}억</small></div>` : ''; };
   const kj = R.kr_judgment || {}, ind = kj.indicators || [];
   const cnt = v => ind.filter(x => x.verdict === v).length;
   const vc = { '우호': 'up', '부담': 'down', '중립': 'nu', '자료 없음': 'nu' };
@@ -55,13 +68,15 @@ function _drRender() {
   H.push(`<div class="dr-top"><select id="dr-pick" aria-label="리포트 고르기">${_drList.map(x => `<option value="${_drE(x.id)}"${x.id === d.id ? ' selected' : ''}>${_drE(x.title)}</option>`).join('')}</select>
     <span class="dr-meta">${_drE(d.basis || '')} · 작성 ${_drE(d.writer)} · 검수 ${_drE(d.checker)}</span></div>`);
   // 섹션 바로가기
-  H.push(`<nav class="dr-nav" aria-label="리포트 칸">${(V2 ? [['dr-s-judge', '국내 판단'], ['dr-s-story', '오늘의 이야기'], ['dr-s-watch', '볼 것'], ['dr-s-chg', '달라진 것'], ['dr-s-sec', '섹터'], ['dr-s-cal', '일정'], ['dr-s-trust', '성적표']]
+  H.push(`<nav class="dr-nav" aria-label="리포트 칸">${(V2 ? [['dr-s-judge', '국내 판단'], ['dr-s-story', '오늘의 이야기'], ...(R.us_board ? [['dr-s-usboard', d.kind === 'evening' ? '미장 전 체크' : '미국 한눈에']] : []), ...(R.us_sectors && (M.us_sectors || []).length ? [['dr-s-ussec', '미국 업종']] : []), ...(R.bigtech ? [['dr-s-bigtech', '빅테크']] : []), ...(R.crypto ? [['dr-s-crypto', '크립토']] : []), ['dr-s-watch', '볼 것'], ['dr-s-chg', '달라진 것'], ['dr-s-sec', '섹터'], ['dr-s-cal', '일정'], ['dr-s-trust', '성적표']]
     : [['dr-s-judge', '국내 판단'], ['dr-s-why', '원인'], ['dr-s-link', '국내 연결'], ['dr-s-chg', '달라진 것'], ['dr-s-sec', '섹터'], ['dr-s-mov', '종목'], ['dr-s-cal', '일정'], ['dr-s-art', '기사']]).map(([i, l]) => `<a href="#${i}" data-go="${i}">${l}</a>`).join('')}</nav>`);
   // 결론
   const sm = R.summary || {};
   H.push(`<section class="dr-hero"><h2>${_drE(_drClean(R.headline))}</h2>
     <p>${_drE(_drClean(sm.text || sm))} ${_drSrcBtn(sm.src)}</p>
-    <div class="dr-nums">${idx('S&P 500', 'S&P500')}${idx('NASDAQ', '나스닥')}${idx('PHLX Semi', '필라 반도체')}${idx('VIX', 'VIX')}${idx('10Y Yield', '미 10년 금리')}${idx('USD/KRW', '원/달러')}${idx('KOSPI', '코스피')}${idx('KOSDAQ', '코스닥')}</div>
+    <div class="dr-nums">${d.kind === 'evening'
+      ? `${idx('KOSPI', '코스피')}${idx('KOSDAQ', '코스닥')}${flow('KOSPI')}${flow('KOSDAQ')}${idx('USD/KRW', '원/달러')}${idx('US Tech 100', '나스닥100 선물')}${idx('US500', 'S&P500 선물')}${idx('VIX', 'VIX')}`
+      : `${idx('S&P 500', 'S&P500')}${idx('NASDAQ', '나스닥')}${idx('PHLX Semi', '필라 반도체')}${idx('VIX', 'VIX')}${idx('10Y Yield', '미 10년 금리')}${idx('USD/KRW', '원/달러')}${idx('KOSPI', '코스피')}${idx('KOSDAQ', '코스닥')}`}</div>
     <button type="button" class="dr-trust" id="dr-trust-btn">${(T.card || []).length ? `📋 성적표 ${T.card.filter(x => x[3] === true).length}/${T.card.filter(x => x[3] !== null).length} 합격 · ` : ''}🔎 근거 ${T.claims ?? '-'}칸 · 지어낸 출처 <b class="${T.bad_src ? 'down' : 'ok'}">${T.bad_src ?? '-'}</b> · 안 맞는 숫자 <b class="${T.nums_bad ? 'down' : 'ok'}">${T.nums_bad ?? '-'}</b> · 해석 ${(T.kinds || {})['해석'] || 0}칸 ›</button></section>`);
   // ② 국내 판단
   H.push(`<section class="dr-sec dr-judge" id="dr-s-judge"><h3>🇰🇷 그래서 국내 장은</h3>
@@ -75,8 +90,56 @@ function _drRender() {
       const news = (x.src || []).filter(id => String(id).startsWith('N') && (d.sources || {})[id]);
       const nums = (x.src || []).filter(id => !String(id).startsWith('N'));
       return `<article class="dr-story"><h4><span class="dr-no">${i + 1}</span>${_drE(_drClean(x.title))} ${_drKind(x)}</h4>${x.move ? `<div class="dr-move">${_drE(x.move)}</div>` : ''}
-        <p>${_drE(_drClean(x.body))}</p><p class="dr-kr">🇰🇷 ${_drE(_drClean(x.kr).replace(/^🇰🇷\s*/, ''))}</p>
+        ${_drBody(x.body)}<p class="dr-kr">🇰🇷 ${_drNum(_drE(_drClean(x.kr).replace(/^🇰🇷\s*/, '')))}</p>
         <div class="dr-story-f">${nums.length ? _drSrcBtn(nums) : ''}${news.length ? `<details class="dr-srcs"><summary>📰 출처 기사 ${news.length}건</summary><ul>${news.map(id => { const s2 = d.sources[id]; return `<li><a href="${_drE(s2.url)}" target="_blank" rel="noopener">${_drE(tko[id] || s2.title_ko || s2.title)}</a><small>${_drE(s2.source)} · ${_drE(s2.kst)}</small></li>`; }).join('')}</ul></details>` : ''}</div></article>`; }).join('')}</section>`);
+    // 미국 한눈에 / 오늘 밤 미국 장 전 체크 (12-07)
+    const newsA = (id) => { const s2 = (d.sources || {})[id]; return s2 ? `<div class="dr-usec-a">📰 <a href="${_drE(s2.url)}" target="_blank" rel="noopener">${_drE(_drClean(tko[id] || s2.title_ko || s2.title))}</a> <small>${_drE(s2.source)}</small></div>` : ''; };
+    const sgn = v => v == null ? '' : `<span class="${v >= 0 ? 'up' : 'down'}">${v > 0 ? '+' : ''}${Number(v).toFixed(2)}%</span>`;
+    const ub = R.us_board;
+    if (ub) {
+      const UPX = {}; (M.us_premarket || []).forEach(x => { UPX[x.id] = x; });
+      H.push(`<section class="dr-sec" id="dr-s-usboard"><h3>${d.kind === 'evening' ? '오늘 밤 미국 장 전 체크' : '간밤 미국 시장 한눈에'}</h3>
+        ${ub.line ? `<p class="dr-lead1">${_drE(_drClean(ub.line))} ${_drKind(ub)}</p>` : ''}
+        <table class="dr-tbl">${(ub.items || []).map(x => `<tr><th>${_drE(x.name)}</th><td class="v">${_drNum(_drE(x.value))}</td><td><span class="dr-pill ${vc[x.verdict] || 'nu'}">${_drE(x.verdict || '')}</span><small>${_drE(_drClean(x.note || ''))}</small></td></tr>`).join('')}</table>
+        ${(ub.movers || []).length ? `<details class="dr-fold"><summary>프리마켓 크게 움직인 종목 ${ub.movers.length}</summary><ul class="dr-mvl">${ub.movers.map(x => { const u = UPX[x.id] || {}; return `<li><b>${_drE(u.name || x.id)}</b> ${sgn(u.change_pct)}${x.reason ? `<small>${_drE(_drClean(x.reason))}</small>` : ''}${(x.picks || []).map(newsA).join('')}</li>`; }).join('')}</ul></details>` : ''}
+        ${(ub.tonight || []).length ? `<details class="dr-fold"><summary>오늘 밤 발표 ${ub.tonight.length}</summary><ul class="dr-cal">${ub.tonight.map(x => `<li><b>${_drE(x.time)}</b><span>${_drE(_drClean(x.what))}</span></li>`).join('')}</ul></details>` : ''}</section>`);
+    }
+    // 미국 업종별 흐름 (12-07, S&P500·나스닥100 히트맵 업종 · 업종마다 이유 한 줄 + 대표 기사)
+    const US = {}; (M.us_sectors || []).forEach(x => { US[x.id] = x; });
+    const usr = (R.us_sectors || []).filter(x => US[x.id]);
+    if (usr.length) {
+      const SK = { Technology: '기술', Industrial: '산업재', Healthcare: '헬스케어', Finance: '금융', 'Consumer Disc.': '경기소비재', 'Consumer Staples': '필수소비재', Energy: '에너지', Utilities: '유틸리티', 'Real Estate': '부동산', Telecommunications: '통신', 'Basic Materials': '소재', Other: '기타' };
+      const pc = v => `<b class="${v > 0 ? 'up' : v < 0 ? 'down' : ''}">${v > 0 ? '▲' : v < 0 ? '▼' : ''}${Math.abs(v).toFixed(2)}%</b>`;
+      const quiet = usr.filter(x => !(x.picks || []).length && !x.reason);
+      const loud = usr.filter(x => !quiet.includes(x));
+      const pre = (M.us_sectors || []).some(x => (x.movers || []).some(m => m.session === 'pre'));
+      H.push(`<section class="dr-sec" id="dr-s-ussec"><h3>미국 업종별 흐름 <small>S&P500·나스닥100 · 히트맵 업종${pre ? ' · 프리마켓 기준' : ''}</small></h3>${loud.map((x, li) => { const u = US[x.id];
+        return `${li === 3 ? `<details class="dr-fold"><summary>업종 ${loud.length - 3}개 더 보기</summary>` : ''}<article class="dr-usec"><div class="dr-usec-h"><span>${_drE(SK[u.sector] || u.sector)}</span>${pc(u.pct)}${u.news_count ? `<small>기사 ${u.news_count}</small>` : ''}</div>
+        <div class="dr-usec-m">${(u.movers || []).map(m => `${_drE(m.name)} <span class="${m.change_pct >= 0 ? 'up' : 'down'}">${m.change_pct > 0 ? '+' : ''}${m.change_pct.toFixed(1)}%</span>`).join(' · ')}</div>
+        ${x.reason ? `<p>${_drE(_drClean(x.reason))} ${_drKind(x)}</p>` : ''}${_drKr(x)}
+        ${(x.picks || []).filter(id => (d.sources || {})[id]).map(id => { const s2 = d.sources[id]; return `<div class="dr-usec-a">📰 <a href="${_drE(s2.url)}" target="_blank" rel="noopener">${_drE(_drClean(tko[id] || s2.title_ko || s2.title))}</a> <small>${_drE(s2.source)}</small></div>`; }).join('')}</article>`; }).join('')}
+        ${loud.length > 3 ? '</details>' : ''}
+        ${quiet.length ? `<p class="dr-usec-q"><b>조용한 업종</b> ${quiet.map(x => { const u = US[x.id]; return `${_drE(SK[u.sector] || u.sector)} ${pc(u.pct)}`; }).join(' · ')}</p>` : ''}</section>`);
+    }
+    // 빅테크 7 (12-07)
+    const BT = {}; (M.bigtech || []).forEach(x => { BT[x.id] = x; });
+    const btr = (R.bigtech || []).filter(x => BT[x.id]);
+    if (btr.length) {
+      H.push(`<section class="dr-sec" id="dr-s-bigtech"><h3>빅테크 7 <small>${(M.bigtech || []).some(x => x.session === 'pre') ? '프리마켓 기준' : ''}</small></h3><ul class="dr-btk">${btr.filter(x => x.reason || x.kr || (x.picks || []).length).map(x => { const b = BT[x.id];
+        return `<li><div class="dr-bt-h"><b>${_drE(b.name)}</b>${sgn(b.change_pct)}${b.price != null ? `<small>$${Number(b.price).toLocaleString('en-US')}</small>` : ''}</div>${x.reason ? `<p>${_drE(_drClean(x.reason))} ${_drKind(x)}</p>` : ''}${_drKr(x)}${(x.picks || []).map(newsA).join('')}</li>`; }).join('')}</ul>${btr.filter(x => !(x.reason || x.kr || (x.picks || []).length)).length ? `<p class="dr-usec-q"><b>그 밖</b> ${btr.filter(x => !(x.reason || x.kr || (x.picks || []).length)).map(x => `${_drE(BT[x.id].name)} ${sgn(BT[x.id].change_pct)}`).join(' · ')}</p>` : ''}</section>`);
+    }
+    // 크립토 (12-07, 매일 한 칸)
+    const cr = R.crypto;
+    if (cr) {
+      const btc = I['Bitcoin'];
+      const crs = (M.crypto || []).slice().sort((a, b) => Math.abs(b.change_pct || 0) - Math.abs(a.change_pct || 0)).slice(0, 4);
+      H.push(`<section class="dr-sec" id="dr-s-crypto"><h3>크립토</h3>
+        ${btc ? `<div class="dr-bt-h dr-btc"><b>비트코인</b><span class="dr-v">$${Number(btc.value).toLocaleString('en-US')}</span>${sgn(btc.change_pct)}</div>` : ''}
+        ${cr.line ? `<p>${_drNum(_drE(_drClean(cr.line)))} ${_drKind(cr)}</p>` : ''}
+        ${crs.length && !cr.stocks ? `<div class="dr-usec-m">관련주 · ${crs.map(x => `${_drE(x.name)} ${sgn(x.change_pct)}`).join(' · ')}</div>` : ''}
+        ${cr.stocks ? `<p class="dr-sub">${_drE(_drClean(cr.stocks))}</p>` : ''}${_drKr(cr)}
+        ${(cr.picks || []).map(newsA).join('')}</section>`);
+    }
     H.push(`<section class="dr-sec" id="dr-s-watch"><h3>오늘 볼 것 <small>내일 보고서가 채점</small></h3>${(R.watch || []).length ? `<ul class="dr-cal">${R.watch.map(w => `<li><b>${_drE(w.time)}</b><span>${_drE(_drClean(w.what))}<small class="dr-crit">✔ ${_drE(_drClean(w.criterion))}</small></span></li>`).join('')}</ul>` : '<p class="dr-sub">없음</p>'}</section>`);
   }
   if (!V2) {
@@ -99,7 +162,7 @@ function _drRender() {
   const mx = Math.max(1, ...secs.map(x => Math.abs(x.pct || 0)));
   H.push(`<section class="dr-sec" id="dr-s-sec"><h3>미국 시장 체력 · 섹터</h3>
     ${b.up != null ? `<p class="dr-sub">오른 종목 <b class="up">${b.up}</b> · 내린 종목 <b class="down">${b.down}</b> · 공포·탐욕 <b>${Math.round(fg.score || 0)}</b> (${_drE(fg.rating || '')})</p>` : ''}
-    <ul class="dr-bars">${secs.map(x => { const r = SR[x.id]; return `<li><span class="dr-bn">${_drE(x.name)}</span><span class="dr-bt"><i class="${x.pct >= 0 ? 'up' : 'down'}" style="width:${(Math.abs(x.pct || 0) / mx * 50).toFixed(1)}%;${x.pct >= 0 ? 'left:50%' : 'right:50%'}"></i></span>${_drPct(x.pct)}${r ? `<small>${_drE(_drClean(r.reason))}</small>` : ''}</li>`; }).join('')}</ul></section>`);
+    ${(M.us_sectors || []).length ? '<details class="dr-fold"><summary>섹터 ETF 막대 보기</summary>' : ''}<ul class="dr-bars">${secs.map(x => { const r = SR[x.id]; return `<li><span class="dr-bn">${_drE(x.name)}</span><span class="dr-bt"><i class="${x.pct >= 0 ? 'up' : 'down'}" style="width:${(Math.abs(x.pct || 0) / mx * 50).toFixed(1)}%;${x.pct >= 0 ? 'left:50%' : 'right:50%'}"></i></span>${_drPct(x.pct)}${r ? `<small>${_drE(_drClean(r.reason))}</small>` : ''}</li>`; }).join('')}</ul>${(M.us_sectors || []).length ? '</details>' : ''}</section>`);
   if (!V2) {
   // ⑧ 특징주 · ⑨ 리포트
   H.push(`<section class="dr-sec" id="dr-s-mov"><h3>특징주</h3>${(R.movers || []).map(x => `<div class="dr-row"><div class="dr-row-h"><b>${_drE(x.name)}</b><span>${_drE(x.chg)}</span></div><small>${_drE(_drClean(x.reason))}</small> ${_drSrcBtn(x.src)}</div>`).join('')}
@@ -130,7 +193,7 @@ function _drRender() {
     const cols = document.createElement('div'); cols.className = 'dr-cols';
     const main = document.createElement('div'); main.className = 'dr-main';
     const side = document.createElement('aside'); side.className = 'dr-side';
-    ['dr-s-story', 'dr-s-scored', 'dr-s-chg', 'dr-s-sec'].forEach(id => { const e = document.getElementById(id); if (e) main.appendChild(e); });
+    ['dr-s-story', 'dr-s-usboard', 'dr-s-ussec', 'dr-s-bigtech', 'dr-s-crypto', 'dr-s-scored', 'dr-s-chg', 'dr-s-sec'].forEach(id => { const e = document.getElementById(id); if (e) main.appendChild(e); });
     ['dr-s-judge', 'dr-s-watch', 'dr-s-cal', 'dr-s-trust'].forEach(id => { const e = document.getElementById(id); if (e) side.appendChild(e); });
     cols.append(main, side); w.appendChild(cols); w.classList.add('dr-v2');
   }
