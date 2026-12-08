@@ -3155,6 +3155,7 @@ body.light-theme .disclosure-card:hover { background: var(--bg-input); }
 .dr-ind li { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 10px; padding: 9px 0; border-top: 1px solid var(--border); }
 .dr-ind small { display: block; color: var(--muted); font-size: 14px; }
 .dr-v { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dr-ind .dr-v { display: block; white-space: normal; overflow-wrap: anywhere; } /* 12-08 Gemini: 국내 판단 긴 지표 수치 줄바꿈·카드 밖 넘침 방지 */
 .dr-pill { display: inline-block; text-align: center; font-size: 12px; font-weight: 700; border-radius: 4px; padding: 2px 6px; height: fit-content; white-space: nowrap; }
 .dr-pill.up { background: var(--up-bg); color: var(--up); } .dr-pill.down { background: var(--down-bg); color: var(--down); } .dr-pill.nu { background: var(--bg-input); color: var(--muted); }
 .dr-card { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; background: var(--bg-card); }
@@ -3180,7 +3181,7 @@ body.light-theme .disclosure-card:hover { background: var(--bg-input); }
 /* 두 칸(PC) — 휴대폰은 칸 상자를 풀어 원래 순서 */
 .dr-cols { display: flex; flex-direction: column; }
 .dr-main, .dr-side { display: contents; }
-#dr-s-judge { order: 1; } #dr-s-story { order: 2; } #dr-s-usboard, #dr-s-ussec, #dr-s-bigtech, #dr-s-crypto { order: 2; } #dr-s-watch { order: 3; } #dr-s-scored { order: 4; }
+#dr-s-judge { order: 1; } #dr-s-story { order: 2; } #dr-s-kriss, #dr-s-flow, #dr-s-usboard, #dr-s-ussec, #dr-s-bigtech, #dr-s-crypto { order: 2; } #dr-s-watch { order: 3; } #dr-s-scored { order: 4; }
 #dr-s-chg { order: 5; } #dr-s-sec { order: 6; } #dr-s-cal { order: 7; } #dr-s-trust { order: 8; }
 #dr-panel { container-type: inline-size; }   /* 두 칸 기준 = 리포트가 받은 폭(조건검색 칸을 열면 좁아짐), 화면 폭 아님 */
 @container (min-width: 1060px) {
@@ -3209,7 +3210,9 @@ body.light-theme .disclosure-card:hover { background: var(--bg-input); }
 .dr-bt i { position: absolute; top: 0; bottom: 0; border-radius: 5px; } .dr-bt i.up { background: var(--up); } .dr-bt i.down { background: var(--down); }
 .dr-bars li > span:last-of-type { text-align: right; font-variant-numeric: tabular-nums; }
 .dr-cal { list-style: none !important; padding: 0 !important; }
-.dr-cal li { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 8px; }
+.dr-cal li { display: grid; grid-template-columns: 94px minmax(0, 1fr); gap: 8px; } /* 12-08 Gemini: 일정 날짜 단어 단위 줄바꿈 여유 확보 */
+.dr-cal li b { min-width: 0; word-break: keep-all; overflow-wrap: break-word; } /* 12-08 Gemini: 12/9(수)오/전 단어 중간 갈라짐 방지 */
+.dr-cal li span { min-width: 0; overflow-wrap: break-word; } /* 12-08 Gemini: 일정 설명 칸 넘침 방지 */
 .dr-grp { border: 1px solid var(--border); border-radius: 12px; margin-bottom: 10px; background: var(--bg-card); }
 .dr-grp summary { cursor: pointer; padding: 12px 14px; list-style: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; }
 .dr-grp summary::-webkit-details-marker { display: none; }
@@ -4365,7 +4368,8 @@ select option { background: var(--bg-card); color: var(--text); }
 .dr-usec-m { font-size: 13px; color: var(--muted); margin-top: 3px; }
 .dr-usec p { margin: 8px 0 4px; line-height: 1.55; }
 .dr-usec-a { font-size: 14px; line-height: 1.5; padding-top: 6px; margin-top: 6px; border-top: 1px dashed var(--border); }
-.dr-usec-a a { color: var(--accent); text-decoration: none; } .dr-usec-a small { color: var(--muted); }
+.dr-usec-a a { color: var(--accent); text-decoration: none; }
+.dr-usec-a small { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; } /* 12-08 Gemini: 기사 제목 2줄 시 출처 겹침 판정·단어 끊김 방지 */
 .dr-usec-q { font-size: 13.5px; color: var(--muted); line-height: 1.8; }
 
 /* 데일리 리포트 읽기 쉽게 (12-07): 문장마다 줄, 첫 문장 굵게 */
@@ -4387,6 +4391,8 @@ select option { background: var(--bg-card); color: var(--text); }
 #dr-s-usboard { --sec-c: #1d4ed8; --sec-i: '🇺🇸'; }
 #dr-s-bigtech { --sec-c: #4b5563; --sec-i: '💻'; }
 #dr-s-crypto  { --sec-c: #f59e0b; --sec-i: '₿'; }
+#dr-s-kriss   { --sec-c: #dc2626; --sec-i: '🇰🇷'; }   /* 12-08 국내 종목 이슈 */
+#dr-s-flow    { --sec-c: #0d9488; --sec-i: '👥'; }   /* 12-08 Gemini: 수급 칸 색·아이콘 */
 #dr-s-watch  { --sec-c: #e08a00; --sec-i: '👀'; }
 #dr-s-scored { --sec-c: #5b6b7f; --sec-i: '✅'; }
 #dr-s-chg    { --sec-c: #d6457a; --sec-i: '🔄'; }
@@ -4430,7 +4436,17 @@ select option { background: var(--bg-card); color: var(--text); }
 .dr-more > summary { cursor: pointer; color: var(--accent); font-size: 14px; font-weight: 600; list-style: none; margin: 2px 0 6px; }
 .dr-more > summary::-webkit-details-marker { display: none; }
 .dr-more[open] > summary { display: none; }
-@media (max-width: 600px) { .dr-tbl td small { display: none; } }
+.dr-tbl-stat { display: flex; align-items: baseline; gap: 6px; } /* 12-08 Gemini: 표 판정 배지와 2줄 설명 겹침 방지 */
+.dr-tbl-stat .dr-pill { flex: none; margin-right: 0; } /* 12-08 Gemini: 표 판정 배지 줄바꿈·여백 정리 */
+@media (max-width: 760px) { .dr-tbl td.v { white-space: normal; word-break: keep-all; overflow-wrap: anywhere; } } /* 12-08 Gemini: 좁은 화면 표 수치 가로 넘침 방지 */
+@media (max-width: 600px) { .dr-tbl td small { display: none; } .dr-tbl th { width: 32%; word-break: keep-all; } .dr-tbl td:last-child { width: 1%; white-space: nowrap; } .dr-tbl-stat { justify-content: flex-end; } } /* 12-08 Gemini: 모바일 표 가로 넘침·배지 잘림 방지 */
+.dr-trust-box > summary { cursor: pointer; list-style: none; } /* 12-08 Gemini: 성적표 접기 제목 블록화 */
+.dr-trust-box > summary::-webkit-details-marker { display: none; } /* 12-08 Gemini: 성적표 기본 삼각형 숨김 */
+.dr-trust-box > summary h3 { margin-bottom: 0; align-items: center; } /* 12-08 Gemini: 성적표 제목과 설명 문장 겹침 방지 */
+.dr-trust-box > summary h3::after { content: '▾'; font-size: 14px; color: var(--muted); margin-left: auto; } /* 12-08 Gemini: 성적표 접기 화살표 표시 */
+.dr-trust-box[open] > summary h3 { margin-bottom: 12px; } /* 12-08 Gemini: 성적표 펼침 시 제목-설명 간격 확보 */
+.dr-trust-box[open] > summary h3::after { content: '▴'; } /* 12-08 Gemini: 성적표 펼침 화살표 표시 */
+.dr-sec:has(> .dr-trust-box:not([open])) { padding-bottom: 0; } /* 12-08 Gemini: 성적표 접힘 시 하단 빈 여백 제거 */
 
 /* ── 페이지 머리 (12-08 시안 D, 보라) — 묶음 › 이름 + 제목 + 그 화면의 작은 탭(알약 모양) ── */
 .page-head { margin: 0 -20px 18px; padding: 14px 22px 12px; background: linear-gradient(90deg, var(--pv-bg), var(--pv-bg2)); border-bottom: 1px solid var(--pv-line); }
@@ -4445,4 +4461,64 @@ select option { background: var(--bg-card); color: var(--text); }
   .page-head { margin: 0 -10px 12px; padding: 10px 12px; }
   .ph-title { font-size: 19px; }
   .ph-tabs .news-subtab { padding: 6px 11px; font-size: 13.5px; }
+}
+.dr-h-sub { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 6px; }   /* 12-08 칸 제목 옆 작은 설명 */
+.dr-sec .flat { color: var(--muted); }   /* 12-08 보합(0.00%)은 회색 — 빨강·파랑 아님 */
+.dr-tag { font-size: 11px; font-weight: 600; color: var(--muted); background: var(--bg-input); border-radius: 6px; padding: 1px 6px; margin-left: 6px; }   /* 12-08 국내 종목 이슈 분류 */
+
+/* 12-08 Gemini: 데일리 리포트 수급 칸(#dr-s-flow) — flow_mock_ref 패턴 + 기존 변수 재사용 + 390px 모바일 대응 */
+.dr-fl-inv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-top: 10px; } /* 12-08 Gemini: 외국인·기관 2열 배치 */
+.dr-fl-col { min-width: 0; } /* 12-08 Gemini: 수급 칼럼 축소 허용 */
+.dr-fl-ch { font-size: 15px; font-weight: 700; margin: 0 0 8px; padding-bottom: 5px; border-bottom: 2px solid var(--text); display: flex; align-items: baseline; gap: 6px; } /* 12-08 Gemini: 외국인·기관 소제목 */
+.dr-fl-ch small { font-size: 12px; font-weight: 500; color: var(--muted); } /* 12-08 Gemini: 소제목 단위 표시 */
+.dr-fl-side { font-size: 12px; font-weight: 600; color: var(--muted); margin: 8px 0 4px; } /* 12-08 Gemini: 순매수·순매도 구분 */
+.dr-fl-row { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(44px, 1fr) auto; gap: 6px 8px; align-items: center; padding: 7px 0; border-top: 1px solid var(--border); } /* 12-08 Gemini: 수급 종목 1행 */
+.dr-fl-nm { min-width: 0; } /* 12-08 Gemini: 종목명·거래소 내역 래퍼 */
+.dr-fl-nm b { display: block; font-size: 14px; line-height: 1.3; word-break: keep-all; overflow-wrap: break-word; } /* 12-08 Gemini: 종목명 줄바꿈 */
+.dr-fl-nm small { display: block; font-size: 11.5px; color: var(--muted); line-height: 1.35; font-variant-numeric: tabular-nums; } /* 12-08 Gemini: KRX·NXT 내역 */
+.dr-fl-bar-w { height: 10px; display: flex; align-items: center; min-width: 0; } /* 12-08 Gemini: 통합 금액 막대 영역 */
+.dr-fl-bar { display: block; height: 10px; border-radius: 3px; } /* 12-08 Gemini: 통합 금액 막대 */
+.dr-fl-bar.up { background: var(--up, #d61f2c); } /* 12-08 Gemini: 순매수 빨간 막대 */
+.dr-fl-bar.down { background: var(--down, #1d5fd6); } /* 12-08 Gemini: 순매도 파란 막대 */
+.dr-fl-amt { font-size: 14px; font-weight: 700; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; } /* 12-08 Gemini: 통합 금액 숫자 */
+.dr-fl-amt.up { color: var(--up, #d61f2c); } /* 12-08 Gemini: 순매수 금액 색 */
+.dr-fl-amt.down { color: var(--down, #1d5fd6); } /* 12-08 Gemini: 순매도 금액 색 */
+.dr-fl-diff { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--accent) 10%, var(--bg)); border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border)); font-size: 12.5px; line-height: 1.45; } /* 12-08 Gemini: KRX 단독 순위 차이 안내 */
+.dr-fl-diff b { display: block; color: var(--accent); font-weight: 700; } /* 12-08 Gemini: KRX 단독 순위 차이 제목 */
+.dr-fl-diff small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; word-break: keep-all; } /* 12-08 Gemini: KRX 단독 1위·최하위 */
+.dr-fl-sub-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 14px; } /* 12-08 Gemini: 개인·신용 / 프로그램 매매 2열 */
+.dr-fl-card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; min-width: 0; } /* 12-08 Gemini: 수급 보조 카드 */
+.dr-fl-card .dr-fl-ch { font-size: 14px; margin-bottom: 6px; padding-bottom: 4px; border-bottom-width: 1px; border-bottom-color: var(--border); } /* 12-08 Gemini: 보조 카드 제목 */
+.dr-fl-kv { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 4px 0; font-size: 13.5px; } /* 12-08 Gemini: 수급 키-값 한 줄 */
+.dr-fl-kv span { min-width: 0; color: var(--text); word-break: keep-all; } /* 12-08 Gemini: 항목 라벨 */
+.dr-fl-kv span small { color: var(--muted); font-size: 12px; } /* 12-08 Gemini: 종목 부제목 */
+.dr-fl-tk { min-width: 0; } /* 12-08 Gemini: 미국 티커·회사명 블록 분리(2줄 겹침 방지) */
+.dr-fl-tk b { display: block; font-size: 13.5px; line-height: 1.3; } /* 12-08 Gemini: 미국 티커 */
+.dr-fl-tk small { display: block; color: var(--muted); font-size: 11.5px; line-height: 1.3; word-break: keep-all; overflow-wrap: break-word; } /* 12-08 Gemini: 미국 회사명 줄바꿈 */
+.dr-fl-kv b { flex: none; font-variant-numeric: tabular-nums; white-space: nowrap; } /* 12-08 Gemini: 수치 정렬 */
+.dr-fl-kv b.up, .dr-fl-kv small.up { color: var(--up, #d61f2c); } /* 12-08 Gemini: 양수 색 */
+.dr-fl-kv b.down, .dr-fl-kv small.down { color: var(--down, #1d5fd6); } /* 12-08 Gemini: 음수 색 */
+.dr-fl-subv { font-size: 12px; color: var(--muted); margin: -2px 0 4px; line-height: 1.35; } /* 12-08 Gemini: 미국 수급 보조 정보 */
+.dr-fl-note { font-size: 12px; color: var(--muted); margin: 6px 0 0; line-height: 1.4; } /* 12-08 Gemini: 수급 카드 기준 각주 */
+.dr-fl-sep { border-top: 1px dashed var(--border); margin: 8px 0 6px; } /* 12-08 Gemini: 개인·신용 구분선 */
+.dr-fl-prog { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12.5px; font-variant-numeric: tabular-nums; } /* 12-08 Gemini: 프로그램 매매 표 390px 넘침 방지 */
+.dr-fl-prog th, .dr-fl-prog td { padding: 5px 3px; border-top: 1px solid var(--border); text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } /* 12-08 Gemini: 프로그램 표 셀 */
+.dr-fl-prog thead th { border-top: 0; color: var(--muted); font-weight: 600; font-size: 11.5px; } /* 12-08 Gemini: 프로그램 표 헤더 */
+.dr-fl-prog tbody th, .dr-fl-prog thead th:first-child { text-align: left; width: 31%; font-weight: 600; } /* 12-08 Gemini: 프로그램 표 구분 열 */
+.dr-fl-prog td.up { color: var(--up, #d61f2c); } /* 12-08 Gemini: 프로그램 순매수 색 */
+.dr-fl-prog td.down { color: var(--down, #1d5fd6); } /* 12-08 Gemini: 프로그램 순매도 색 */
+.dr-fl-prog td.tot { font-weight: 700; } /* 12-08 Gemini: 프로그램 전체 합계 강조 */
+.dr-fl-foot { font-size: 12px; color: var(--muted); margin: 10px 0 0; line-height: 1.45; } /* 12-08 Gemini: KRX+NXT 오차 안내 각주 */
+.dr-fl-us { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); } /* 12-08 Gemini: 미국 수급 대용 영역 */
+.dr-fl-ush { font-size: 16px; margin: 0 0 6px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; } /* 12-08 Gemini: 미국 수급 대용 제목 */
+.dr-fl-usl { font-size: 14px; margin: 0 0 10px; line-height: 1.55; } /* 12-08 Gemini: 미국 수급 대용 한 줄 요약 */
+.dr-fl-us-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; } /* 12-08 Gemini: 미국 수급 3카드 */
+.dr-fl-ct { font-size: 14px; font-weight: 700; margin-bottom: 6px; padding-bottom: 4px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: baseline; gap: 6px; } /* 12-08 Gemini: 미국 수급 카드 제목 */
+.dr-fl-ct small { font-size: 11.5px; font-weight: 500; color: var(--muted); } /* 12-08 Gemini: 미국 수급 출처 표시 */
+.dr-fl-fold { margin-top: 8px; } /* 12-08 Gemini: 미국 섹터 ETF 11개 접기 */
+.dr-fl-fold > summary { font-size: 13px; padding: 6px 10px; } /* 12-08 Gemini: 섹터 접기 버튼 컴팩트화 */
+@media (max-width: 680px) {
+  .dr-fl-inv-grid, .dr-fl-sub-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; } /* 12-08 Gemini: 모바일 수급 1열 스택 */
+  .dr-fl-row { grid-template-columns: minmax(0, 1.35fr) minmax(36px, 0.75fr) auto; gap: 4px 6px; } /* 12-08 Gemini: 모바일 390px 수급 행 폭 최적화 */
+  .dr-fl-prog { font-size: 11.5px; } /* 12-08 Gemini: 모바일 390px 프로그램 표 폰트 최적화 */
 }

@@ -6,7 +6,7 @@ let _drList = [], _drCur = null, _drLoaded = false;
 
 const _drE = s => _escHtml(s == null ? '' : s);
 // 문장 속 근거 표시 (N54)·(I1, S2)·(해석) 지우기 — 근거는 버튼으로 따로 보여 준다
-const _DR_ID = '(?:[NISMRD]\\d{1,3}|fear_greed|econ_calendar|breadth|kr_report_digest|kr_disclosures)';
+const _DR_ID = '(?:[NISMRD]\\d{1,3}|(?:K[FSPNM]|U[SPE]|BT|CR|FL)\\d{1,3}|fear_greed|econ_calendar|breadth|kr_report_digest|kr_disclosures)';
 const _drRe = new RegExp(`\\s*\\((?:${_DR_ID})(?:\\s*[,·/]\\s*${_DR_ID})*(?:\\s*등)?\\)`, 'g');
 function _drClean(t) {
   return String(t == null ? '' : t).replace(_drRe, '').replace(/\s*\(해석\)/g, '').replace(new RegExp(`\\b${_DR_ID}\\s*(?:등에서|등)?\\s*`, 'g'), '').replace(/\s{2,}/g, ' ').trim();
@@ -68,7 +68,7 @@ function _drRender() {
   H.push(`<div class="dr-top"><select id="dr-pick" aria-label="리포트 고르기">${_drList.map(x => `<option value="${_drE(x.id)}"${x.id === d.id ? ' selected' : ''}>${_drE(x.title)}</option>`).join('')}</select>
     <span class="dr-meta">${_drE(d.basis || '')} · 작성 ${_drE(d.writer)} · 검수 ${_drE(d.checker)}</span></div>`);
   // 섹션 바로가기
-  H.push(`<nav class="dr-nav" aria-label="리포트 칸">${(V2 ? [['dr-s-judge', '국내 판단'], ['dr-s-story', '오늘의 이야기'], ...(R.us_board ? [['dr-s-usboard', d.kind === 'evening' ? '미장 전 체크' : '미국 한눈에']] : []), ...(R.us_sectors && (M.us_sectors || []).length ? [['dr-s-ussec', '미국 업종']] : []), ...(R.bigtech ? [['dr-s-bigtech', '빅테크']] : []), ...(R.crypto ? [['dr-s-crypto', '크립토']] : []), ['dr-s-watch', '볼 것'], ['dr-s-chg', '달라진 것'], ['dr-s-sec', '섹터'], ['dr-s-cal', '일정'], ['dr-s-trust', '성적표']]
+  H.push(`<nav class="dr-nav" aria-label="리포트 칸">${(V2 ? [['dr-s-judge', '국내 판단'], ['dr-s-story', '오늘의 이야기'], ...(R.us_board ? [['dr-s-usboard', d.kind === 'evening' ? '미장 전 체크' : '미국 한눈에']] : []), ...(R.us_sectors && (M.us_sectors || []).length ? [['dr-s-ussec', '미국 업종']] : []), ...(R.bigtech ? [['dr-s-bigtech', '빅테크']] : []), ...(R.crypto ? [['dr-s-crypto', '크립토']] : []), ...((R.kr_issues || []).length ? [['dr-s-kriss', '국내 종목']] : []), ...((M.flow || R.flow) ? [['dr-s-flow', '수급']] : []), ['dr-s-watch', '볼 것'], ['dr-s-chg', '달라진 것'], ['dr-s-sec', '섹터'], ['dr-s-cal', '일정'], ['dr-s-trust', '성적표']]
     : [['dr-s-judge', '국내 판단'], ['dr-s-why', '원인'], ['dr-s-link', '국내 연결'], ['dr-s-chg', '달라진 것'], ['dr-s-sec', '섹터'], ['dr-s-mov', '종목'], ['dr-s-cal', '일정'], ['dr-s-art', '기사']]).map(([i, l]) => `<a href="#${i}" data-go="${i}">${l}</a>`).join('')}</nav>`);
   // 결론
   const sm = R.summary || {};
@@ -93,14 +93,24 @@ function _drRender() {
         ${_drBody(x.body)}<p class="dr-kr">🇰🇷 ${_drNum(_drE(_drClean(x.kr).replace(/^🇰🇷\s*/, '')))}</p>
         <div class="dr-story-f">${nums.length ? _drSrcBtn(nums) : ''}${news.length ? `<details class="dr-srcs"><summary>📰 출처 기사 ${news.length}건</summary><ul>${news.map(id => { const s2 = d.sources[id]; return `<li><a href="${_drE(s2.url)}" target="_blank" rel="noopener">${_drE(tko[id] || s2.title_ko || s2.title)}</a><small>${_drE(s2.source)} · ${_drE(s2.kst)}</small></li>`; }).join('')}</ul></details>` : ''}</div></article>`; }).join('')}</section>`);
     // 미국 한눈에 / 오늘 밤 미국 장 전 체크 (12-07)
-    const newsA = (id) => { const s2 = (d.sources || {})[id]; return s2 ? `<div class="dr-usec-a">📰 <a href="${_drE(s2.url)}" target="_blank" rel="noopener">${_drE(_drClean(tko[id] || s2.title_ko || s2.title))}</a> <small>${_drE(s2.source)}</small></div>` : ''; };
-    const sgn = v => v == null ? '' : `<span class="${v >= 0 ? 'up' : 'down'}">${v > 0 ? '+' : ''}${Number(v).toFixed(2)}%</span>`;
+    const newsA = (id) => {
+      const s2 = (d.sources || {})[id];
+      if (!s2) return '';
+      if (s2.t === 'doc') {
+        const parts = String(s2.label || '').split(' — ');
+        const src = parts.length > 1 ? parts[0] : '';
+        const ttl = parts.length > 1 ? parts.slice(1).join(' — ') : parts[0];
+        return `<div class="dr-usec-a">📄 ${s2.url ? `<a href="${_drE(s2.url)}" target="_blank" rel="noopener">${_drE(_drClean(ttl))}</a>` : _drE(_drClean(ttl))}${src ? ` <small>${_drE(src)}</small>` : ''}</div>`;
+      }
+      return `<div class="dr-usec-a">📰 <a href="${_drE(s2.url)}" target="_blank" rel="noopener">${_drE(_drClean(tko[id] || s2.title_ko || s2.title))}</a> <small>${_drE(s2.source)}</small></div>`;
+    };
+    const sgn = v => v == null ? '' : `<span class="${v > 0 ? 'up' : v < 0 ? 'down' : 'flat'}">${v > 0 ? '+' : ''}${Number(v).toFixed(2)}%</span>`;
     const ub = R.us_board;
     if (ub) {
       const UPX = {}; (M.us_premarket || []).forEach(x => { UPX[x.id] = x; });
       H.push(`<section class="dr-sec" id="dr-s-usboard"><h3>${d.kind === 'evening' ? '오늘 밤 미국 장 전 체크' : '간밤 미국 시장 한눈에'}</h3>
         ${ub.line ? `<p class="dr-lead1">${_drE(_drClean(ub.line))} ${_drKind(ub)}</p>` : ''}
-        <table class="dr-tbl">${(ub.items || []).map(x => `<tr><th>${_drE(x.name)}</th><td class="v">${_drNum(_drE(x.value))}</td><td><span class="dr-pill ${vc[x.verdict] || 'nu'}">${_drE(x.verdict || '')}</span><small>${_drE(_drClean(x.note || ''))}</small></td></tr>`).join('')}</table>
+        <table class="dr-tbl">${(ub.items || []).map(x => `<tr><th>${_drE(x.name)}</th><td class="v">${_drNum(_drE(x.value))}</td><td><div class="dr-tbl-stat"><span class="dr-pill ${vc[x.verdict] || 'nu'}">${_drE(x.verdict || '')}</span><small>${_drE(_drClean(x.note || ''))}</small></div></td></tr>`).join('')}</table>` /* 12-08 Gemini: 표 판정 배지·설명 겹침 방지 래퍼 */ + `
         ${(ub.movers || []).length ? `<details class="dr-fold"><summary>프리마켓 크게 움직인 종목 ${ub.movers.length}</summary><ul class="dr-mvl">${ub.movers.map(x => { const u = UPX[x.id] || {}; return `<li><b>${_drE(u.name || x.id)}</b> ${sgn(u.change_pct)}${x.reason ? `<small>${_drE(_drClean(x.reason))}</small>` : ''}${(x.picks || []).map(newsA).join('')}</li>`; }).join('')}</ul></details>` : ''}
         ${(ub.tonight || []).length ? `<details class="dr-fold"><summary>오늘 밤 발표 ${ub.tonight.length}</summary><ul class="dr-cal">${ub.tonight.map(x => `<li><b>${_drE(x.time)}</b><span>${_drE(_drClean(x.what))}</span></li>`).join('')}</ul></details>` : ''}</section>`);
     }
@@ -140,6 +150,88 @@ function _drRender() {
         ${cr.stocks ? `<p class="dr-sub">${_drE(_drClean(cr.stocks))}</p>` : ''}${_drKr(cr)}
         ${(cr.picks || []).map(newsA).join('')}</section>`);
     }
+    // 🇰🇷 국내 종목 이슈 (12-08) — 중요한 순, 처음 8종목 펼침(아침판은 30개까지), 나머지 접기
+    const KN = {}; (M.kr_news || []).forEach(x => { KN[x.id] = x; });
+    const kis = (R.kr_issues || []).filter(x => KN[x.id]);
+    if (kis.length) {
+      const row = x => { const k = KN[x.id]; return `<li><div class="dr-bt-h"><b>${_drE(k.name)}</b>${sgn(Number(k.change_pct))}${x.tag ? `<span class="dr-tag">${_drE(x.tag)}</span>` : ''}</div>${x.line ? `<p>${_drNum(_drE(_drClean(x.line)))} ${_drKind(x)}</p>` : ''}${(x.picks || []).map(newsA).join('')}</li>`; };
+      H.push(`<section class="dr-sec" id="dr-s-kriss"><h3>국내 종목 이슈 <small class="dr-h-sub">${d.kind === 'evening' ? '오늘 국내 마감 기준' : '전날 국내 마감 기준'}</small></h3><ul class="dr-btk">${kis.slice(0, 8).map(row).join('')}</ul>${kis.length > 8 ? `<details class="dr-fold"><summary>종목 ${kis.length - 8}개 더 보기</summary><ul class="dr-btk">${kis.slice(8).map(row).join('')}</ul></details>` : ''}</section>`);
+    }
+    // 👥 수급 (12-08 Gemini: 국내 KRX+NXT 통합 수급·프로그램·신용잔고 + 미국 수급 대용)
+    const fl = M.flow || {}, flR = R.flow || {};
+    if (fl.kr || fl.us) {
+      const fmtEok = v => v == null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(Math.round(Number(v))).toLocaleString('en-US')}억`;
+      const fmtM = v => v == null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}$${Math.abs(Number(v)).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}M`;
+      const clsV = v => v > 0 ? 'up' : v < 0 ? 'down' : 'flat';
+      const fmtYmd = s => s && String(s).length === 8 ? `${Number(String(s).slice(4, 6))}/${Number(String(s).slice(6, 8))}` : (s || '');
+      const krF = fl.kr || {}, usF = fl.us || {};
+      const renderInv = (title, invObj) => {
+        if (!invObj) return '';
+        const buy = invObj.buy || [], sell = invObj.sell || [], cmp = invObj.krx_compare || {};
+        const maxA = Math.max(1, ...buy.map(x => Math.abs(x.sum_eok || 0)), ...sell.map(x => Math.abs(x.sum_eok || 0)));
+        const mkRow = (x, isBuy) => {
+          const w = Math.max(4, Math.round(Math.abs(x.sum_eok || 0) / maxA * 100));
+          const kTxt = x.krx_eok != null ? `KRX ${fmtEok(x.krx_eok)}` : 'KRX 목록 밖';
+          const nTxt = x.nxt_eok != null ? `NXT ${fmtEok(x.nxt_eok)}` : 'NXT 목록 밖';
+          return `<div class="dr-fl-row"><div class="dr-fl-nm"><b>${_drE(x.name)}</b><small>${_drE(kTxt)} · ${_drE(nTxt)}</small></div><div class="dr-fl-bar-w"><i class="dr-fl-bar ${isBuy ? 'up' : 'down'}" style="width:${w}%"></i></div><div class="dr-fl-amt ${clsV(x.sum_eok)}">${_drE(fmtEok(x.sum_eok))}</div></div>`;
+        };
+        const diffBox = cmp.diff_top3 && cmp.krx_buy1 && cmp.krx_sell1
+          ? `<div class="dr-fl-diff"><b>⚠ KRX 단독 순위와 1~3위가 다름</b><small>KRX 단독 1위: ${_drE(cmp.krx_buy1.name)} ${_drE(fmtEok(cmp.krx_buy1.eok))} / 최하위: ${_drE(cmp.krx_sell1.name)} ${_drE(fmtEok(cmp.krx_sell1.eok))}</small></div>` : '';
+        return `<div class="dr-fl-col"><h4 class="dr-fl-ch">${_drE(title)}</h4><div class="dr-fl-side">순매수</div>${buy.map(x => mkRow(x, true)).join('')}<div class="dr-fl-side">순매도</div>${sell.map(x => mkRow(x, false)).join('')}${diffBox}</div>`;
+      };
+      const indO = krF.individual || {}, indKp = indO.kospi, indKd = indO.kosdaq;
+      const crO = krF.credit || null;
+      const progL = krF.program || [];
+      const fCmp = (krF.foreign || {}).krx_compare || {}, iCmp = (krF.institution || {}).krx_compare || {};
+      const bothOk = fCmp.all_in_both && iCmp.all_in_both;
+      const etfs = usF.etf_flows || [];
+      const spyE = etfs.find(x => x.is_benchmark);
+      const secEtfs = etfs.filter(x => !x.is_benchmark);
+      const inTop = secEtfs.filter(x => x.flow_m > 0).sort((a, b) => b.flow_m - a.flow_m).slice(0, 3);
+      const outTop = secEtfs.filter(x => x.flow_m < 0).sort((a, b) => a.flow_m - b.flow_m).slice(0, 3);
+      const usShorts = usF.short_top3 || [], usIns = usF.insider_top3 || [];
+      H.push(`<section class="dr-sec" id="dr-s-flow"><h3>수급 <small class="dr-h-sub">${_drE(fmtYmd(krF.date))} 국내 마감 · KRX+NXT 통합</small></h3>
+        <p class="dr-sub">네이버 투자자별 순위(KRX·NXT 각 상위 50) 합산 · 보통주만(ETF·ETN 제외) · 막대 = 통합 금액, 회색 글씨 = 거래소별 내역</p>
+        ${flR.kr && flR.kr.line ? `<p class="dr-lead1">${_drNum(_drE(_drClean(flR.kr.line)))}</p>` : ''}
+        <div class="dr-fl-inv-grid">${renderInv('외국인', krF.foreign)}${renderInv('기관', krF.institution)}</div>
+        <div class="dr-fl-sub-grid">
+          <div class="dr-fl-card">
+            <h4 class="dr-fl-ch">개인 · 신용잔고</h4>
+            <div class="dr-fl-kv"><span>코스피 개인(확정)</span><b class="${indKp ? clsV(indKp.individual_eok) : ''}">${indKp ? _drE(fmtEok(indKp.individual_eok)) : '—'}</b></div>
+            <div class="dr-fl-kv"><span>코스닥 개인(확정)</span><b class="${indKd ? clsV(indKd.individual_eok) : ''}">${indKd ? _drE(fmtEok(indKd.individual_eok)) : '—'}</b></div>
+            <p class="dr-fl-note">종목별 개인 순위는 무료 출처 없음 → 시장 전체 합계만 표시</p>
+            ${crO ? `<div class="dr-fl-sep"></div><div class="dr-fl-kv"><span>신용잔고 (${_drE(fmtYmd(crO.date))}, T-2)</span><b>${Number(crO.credit_loan_eok).toLocaleString('en-US')}억 <small class="${clsV(crO.credit_loan_diff_eok)}">(${_drE(fmtEok(crO.credit_loan_diff_eok))})</small></b></div><div class="dr-fl-kv"><span>고객예탁금 (${_drE(fmtYmd(crO.date))})</span><b>${Number(crO.customer_deposit_eok).toLocaleString('en-US')}억 <small class="${clsV(crO.customer_deposit_diff_eok)}">(${_drE(fmtEok(crO.customer_deposit_diff_eok))})</small></b></div>` : ''}
+          </div>
+          ${progL.length ? `<div class="dr-fl-card"><h4 class="dr-fl-ch">프로그램 매매 <small>확정 · 억 원</small></h4><table class="dr-fl-prog"><thead><tr><th>구분</th><th>차익</th><th>비차익</th><th>전체</th></tr></thead><tbody>${progL.map(p => `<tr><th>${_drE(p.exchange)} ${p.market === 'KOSPI' ? '코스피' : '코스닥'}</th><td class="${clsV(p.arb_eok)}">${_drE(fmtEok(p.arb_eok))}</td><td class="${clsV(p.non_arb_eok)}">${_drE(fmtEok(p.non_arb_eok))}</td><td class="tot ${clsV(p.total_eok)}">${_drE(fmtEok(p.total_eok))}</td></tr>`).join('')}</tbody></table></div>` : ''}
+        </div>
+        ${(fCmp.krx_max_edge != null && iCmp.krx_max_edge != null) ? `<p class="dr-fl-foot">목록에 없는 쪽 값의 최대 오차: 외국인 NXT ±${fCmp.nxt_max_edge}억·KRX ±${fCmp.krx_max_edge}억, 기관 NXT ±${iCmp.nxt_max_edge}억·KRX ±${iCmp.krx_max_edge}억 (각 목록 50위 금액)${bothOk ? ' — 위 12종목은 모두 두 거래소 목록 안에 있어 오차 0' : ''}</p>` : ''}
+        ${fl.us ? `<div class="dr-fl-us">
+          <h4 class="dr-fl-ush">🇺🇸 미국 수급 대용 <small class="dr-h-sub">직전 미국장(${_drE(usF.basis_day || '')}) 기준</small></h4>
+          ${flR.us && flR.us.line ? `<p class="dr-fl-usl">${_drNum(_drE(_drClean(flR.us.line)))}</p>` : ''}
+          <div class="dr-fl-us-grid">
+            <div class="dr-fl-card">
+              <div class="dr-fl-ct">공매도 비율 상위 3 <small>FINRA</small></div>
+              ${usShorts.map(s => `<div class="dr-fl-kv"><div class="dr-fl-tk"><b>${_drE(s.ticker)}</b><small>${_drE(s.name)}</small></div><b class="down">${Number(s.short_ratio_pct).toFixed(2)}%</b></div><div class="dr-fl-subv">거래대금 $${Number(s.amount_m).toLocaleString('en-US')}M</div>`).join('')}
+              <p class="dr-fl-note">기준: 정규장 거래대금 $1억 이상</p>
+            </div>
+            <div class="dr-fl-card">
+              <div class="dr-fl-ct">섹터 ETF 자금 흐름 <small>SPDR</small></div>
+              ${spyE ? `<div class="dr-fl-kv"><div class="dr-fl-tk"><b>SPY</b><small>S&P 500</small></div><b class="${clsV(spyE.flow_m)}">${_drE(fmtM(spyE.flow_m))}</b></div>` : ''}
+              <div class="dr-fl-side">유입 상위</div>
+              ${inTop.map(e => `<div class="dr-fl-kv"><div class="dr-fl-tk"><b>${_drE(e.ticker)}</b><small>${_drE(e.name)}</small></div><b class="up">${_drE(fmtM(e.flow_m))}</b></div>`).join('')}
+              <div class="dr-fl-side">유출 상위</div>
+              ${outTop.map(e => `<div class="dr-fl-kv"><div class="dr-fl-tk"><b>${_drE(e.ticker)}</b><small>${_drE(e.name)}</small></div><b class="down">${_drE(fmtM(e.flow_m))}</b></div>`).join('')}
+              ${secEtfs.length > 6 ? `<details class="dr-fold dr-fl-fold"><summary>11개 섹터 전체 보기</summary>${secEtfs.slice().sort((a, b) => b.flow_m - a.flow_m).map(e => `<div class="dr-fl-kv"><div class="dr-fl-tk"><b>${_drE(e.ticker)}</b><small>${_drE(e.name)}</small></div><b class="${clsV(e.flow_m)}">${_drE(fmtM(e.flow_m))}</b></div>`).join('')}</details>` : ''}
+            </div>
+            <div class="dr-fl-card">
+              <div class="dr-fl-ct">내부자 매수 상위 3 <small>OpenInsider</small></div>
+              ${usIns.map(i => `<div class="dr-fl-kv"><div class="dr-fl-tk"><b>${_drE(i.ticker)}</b><small>${_drE(i.company)}</small></div><b class="up">+$${Number(i.value_m).toFixed(2)}M</b></div><div class="dr-fl-subv">${_drE(i.title)} · 거래 ${_drE(i.trade_date)}</div>`).join('')}
+              <p class="dr-fl-note">최근 3일 공시 장내 매수(종목 중복 제거)</p>
+            </div>
+          </div>
+        </div>` : ''}
+      </section>`);
+    }
     H.push(`<section class="dr-sec" id="dr-s-watch"><h3>오늘 볼 것 <small>내일 보고서가 채점</small></h3>${(R.watch || []).length ? `<ul class="dr-cal">${R.watch.map(w => `<li><b>${_drE(w.time)}</b><span>${_drE(_drClean(w.what))}<small class="dr-crit">✔ ${_drE(_drClean(w.criterion))}</small></span></li>`).join('')}</ul>` : '<p class="dr-sub">없음</p>'}</section>`);
   }
   if (!V2) {
@@ -151,7 +243,7 @@ function _drRender() {
     <div>→ ${_drE(_drClean(x.kr))}</div><small>${_drE(_drClean(x.watch))} ${_drKind(x)}</small> ${_drSrcBtn(x.src)}</div>`).join('')}</section>`);
   }
   // ④ 채점
-  H.push(`<section class="dr-sec" id="dr-s-scored"><h3>어젯밤 걸어 둔 것 — 결과</h3>${(R.scored || []).length ? R.scored.map(x => `<div class="dr-row"><b>${_drE(x.item)}</b> → ${_drE(_drClean(x.result))} <span class="dr-pill nu">${_drE(x.verdict || '')}</span></div>`).join('') : '<p class="dr-sub">첫 편이라 없음 — 다음부터 21:00 보고서에서 걸어 둔 것을 채점합니다.</p>'}</section>`);
+  H.push(`<section class="dr-sec" id="dr-s-scored"><h3>지난번 볼 것, 맞았나? <small class="dr-h-sub">${d.kind === 'evening' ? '오늘 아침판 기준' : '어제 저녁판 기준'}</small></h3>${(R.scored || []).length ? R.scored.map(x => `<div class="dr-row"><b>${_drE(x.item)}</b> → ${_drE(_drClean(x.result))} <span class="dr-pill nu">${_drE(x.verdict || '')}</span></div>`).join('') : '<p class="dr-sub">채점할 지난 판이 없습니다.</p>'}</section>`);
   // ⑤ 달라진 것
   const c = R.changed || {};
   H.push(`<section class="dr-sec" id="dr-s-chg"><h3>달라진 것</h3><div class="dr-chg">${[['new', '🆕 새로 나온 이야기'], ['bigger', '📈 커진 이야기'], ['ended', '✔️ 끝난 이야기']].map(([k, l]) => `<div><h4>${l}</h4>${(c[k] || []).length ? `<ul>${c[k].map(x => `<li>${_drE(_drClean(x.text))} ${_drSrcBtn(x.src)}</li>`).join('')}</ul>` : '<p class="dr-sub">없음</p>'}</div>`).join('')}</div></section>`);
@@ -170,14 +262,14 @@ function _drRender() {
   }
   // ⑩ 일정
   const sc = R.schedule || {};
-  H.push(`<section class="dr-sec" id="dr-s-cal"><h3>일정 <small>한국 시간</small></h3><div class="dr-chg">${[['kr', '🇰🇷 국내'], ['us', '🇺🇸 미국']].map(([k, l]) => `<div><h4>${l}</h4>${(sc[k] || []).length ? `<ul class="dr-cal">${sc[k].map(x => `<li><b>${_drE(x.time)}</b><span>${_drE(_drClean(x.text))}</span></li>`).join('')}</ul>` : '<p class="dr-sub">자료 없음</p>'}</div>`).join('')}</div></section>`);
+  H.push(`<section class="dr-sec" id="dr-s-cal"><h3>일정 <small>한국 시간</small></h3><div class="dr-chg">${[['kr', '🇰🇷 국내'], ['us', '🇺🇸 미국']].map(([k, l]) => `<div><h4>${l}</h4>${(sc[k] || []).length ? `<ul class="dr-cal">${sc[k].map(x => `<li><b>${_drE(x.time).replace(/~/g, '~<wbr>')}</b><span>${_drE(_drClean(x.text))}</span></li>`).join('')}</ul>` : '<p class="dr-sub">자료 없음</p>'}</div>`).join('')}</div></section>`);
   if (!V2) {
   // 📚 기사
   H.push(`<section class="dr-sec" id="dr-s-art"><h3>📚 오늘의 기사 <small>종목·주제별 · 누르면 펼침</small></h3>${(R.articles || []).map((g, gi) => `<details class="dr-grp"${gi < 2 ? ' open' : ''}><summary><b>${_drE(g.group)}</b>${g.chg ? `<span class="dr-gchg">${_drE(g.chg)}</span>` : ''}<small>${_drE(_drClean(g.one))} · ${(g.items || []).length}건</small></summary>
     ${(g.items || []).map(it => _drArt(it.src, it)).join('')}</details>`).join('')}</section>`);
   }
   // 신뢰성 자세히
-  H.push(`<section class="dr-sec" id="dr-s-trust"><details id="dr-trust"><summary><h3 style="display:inline">📋 성적표 · 🔎 신뢰성 점검</h3></summary>
+  H.push(`<section class="dr-sec" id="dr-s-trust"><details id="dr-trust" class="dr-trust-box"><summary><h3>📋 성적표 · 🔎 신뢰성 점검</h3></summary>` /* 12-08 Gemini: inline h3 제거로 제목-설명 겹침 해결 */ + `
     <p class="dr-sub">Claude가 Gemini 보고서를 서버 자료와 기계적으로 대조한 결과입니다. 근거를 단 칸 ${T.claims}, 근거 없는 칸 ${T.no_src}, 자료에 없는 근거 번호 ${T.bad_src}, 자료와 안 맞는 숫자 ${T.nums_bad}. 쓴 뉴스 ${T.used_news}건 / 받은 뉴스 ${T.news_total}건.</p>
     ${(T.nums_checked || []).length ? `<ul>${T.nums_checked.map(x => `<li><code>${_drE(x.num)}</code> ${_drE(x.text)} — <span class="${x.note ? 'ok' : 'down'}">${_drE(x.note || '확인 안 됨')}</span></li>`).join('')}</ul>` : ''}
     ${(T.card || []).length ? `<table class="dr-card-t"><tbody>${T.card.map(([g, n, v, ok]) => `<tr><td>${ok === true ? '✅' : ok === false ? '❌' : '➖'}</td><td>${_drE(g)}</td><td>${_drE(n)}</td><td class="num">${_drE(v)}</td></tr>`).join('')}</tbody></table>
@@ -193,7 +285,7 @@ function _drRender() {
     const cols = document.createElement('div'); cols.className = 'dr-cols';
     const main = document.createElement('div'); main.className = 'dr-main';
     const side = document.createElement('aside'); side.className = 'dr-side';
-    ['dr-s-story', 'dr-s-usboard', 'dr-s-ussec', 'dr-s-bigtech', 'dr-s-crypto', 'dr-s-scored', 'dr-s-chg', 'dr-s-sec'].forEach(id => { const e = document.getElementById(id); if (e) main.appendChild(e); });
+    ['dr-s-story', 'dr-s-kriss', 'dr-s-flow', 'dr-s-usboard', 'dr-s-ussec', 'dr-s-bigtech', 'dr-s-crypto', 'dr-s-scored', 'dr-s-chg', 'dr-s-sec'].forEach(id => { const e = document.getElementById(id); if (e) main.appendChild(e); });
     ['dr-s-judge', 'dr-s-watch', 'dr-s-cal', 'dr-s-trust'].forEach(id => { const e = document.getElementById(id); if (e) side.appendChild(e); });
     cols.append(main, side); w.appendChild(cols); w.classList.add('dr-v2');
   }

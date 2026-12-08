@@ -74,6 +74,8 @@ def bundle(d: str, rid: str) -> dict:
             sources[k] = {'t': 'num', 'label': f"미국 업종 {o.get('sector')} {o.get('pct')}% (S&P500·나스닥100 {o.get('n_stocks')}종목, 시총 가중)"}
         elif k.startswith('KP'):
             sources[k] = {'t': 'num', 'label': f"{o.get('name')}({o.get('code')}) {o.get('price'):,.0f}원 ({o.get('change_pct')}%) · {o.get('basis')}"}
+        elif k.startswith('KN'):
+            sources[k] = {'t': 'num', 'label': f"{o.get('name')}({o.get('code')}) {o.get('change_pct')}% · {o.get('basis')}"}
         elif k.startswith('BT'):
             sources[k] = {'t': 'num', 'label': f"{o.get('name')}({o.get('ticker')}) ${o.get('price')} ({o.get('change_pct')}%" + (', 프리마켓' if o.get('session') == 'pre' else '') + ')'}
         elif k.startswith('UP'):
@@ -104,7 +106,8 @@ def bundle(d: str, rid: str) -> dict:
                    'breadth': F.get('breadth'), 'fear_greed': F.get('fear_greed'),
                    'us_sectors': F.get('us_sectors'),   # 12-07 미국 업종별 흐름(히트맵 업종)
                    'bigtech': F.get('bigtech'), 'crypto': F.get('crypto'),          # 12-07 빅테크 7·크립토 관련주
-                   'us_premarket': F.get('us_premarket'), 'kr_flow': F.get('kr_flow'), 'kr_peers': F.get('kr_peers')},
+                   'us_premarket': F.get('us_premarket'), 'kr_flow': F.get('kr_flow'), 'kr_peers': F.get('kr_peers'),
+                   'kr_news': F.get('kr_news'), 'flow': F.get('flow')},   # 12-08 국내 종목 이슈 · 수급
     }
 
 
