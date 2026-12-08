@@ -2600,11 +2600,22 @@ def fetch_kr_market_history_daum(index: str, count: int = 500) -> dict[str, dict
 # ── 증권사 텔레그램 리서치 (11-24) ───────────────────────────────────────────
 # 증권사 공식 리서치 채널의 공개 미리보기(t.me/s/채널, 로그인 없음 — 최근 약 20개 글)를 읽어 쌓는다(app.py가 15분마다).
 # 글마다 종목(국내 코드·미국 티커)·투자의견·목표주가·애널리스트를 뽑는다. 증권사 자료라 개인 참고용 — 재배포 안 함, 원문은 링크만.
-TELEGRAM_RESEARCH = [   # (채널 주소, 표시 이름) — 사용자 가입 채널 포함 (11-24 접속 확인)
+TELEGRAM_RESEARCH = [   # (채널 주소, 표시 이름) — 사용자 가입 채널 포함 (11-24 접속 확인, 12-08 8개 추가)
     ("meritz_research", "메리츠증권"), ("kiwoomresearch", "키움증권"), ("kwusa", "키움증권 미국"),
     ("shinhanresearch", "신한투자증권"), ("hmsecresearch", "현대차증권"), ("HanaResearch", "하나증권"),
     ("ssi_research", "상상인증권"), ("yuantaresearch", "유안타증권"), ("jw_tech", "삼성증권 테크"),
+    ("leadingR", "리딩투자증권"), ("hanaglobalbottomup", "하나증권 해외주식"), ("dsrsc", "대신증권"),
+    ("sksresearch", "SK증권"), ("KyoboRSC", "교보증권"), ("lovequant", "흥국증권"),
+    ("valuefinder", "밸류파인더"), ("kirsofficial", "한국IR협의회"),
 ]
+TELEGRAM_GRADE = {   # 출처 등급 (12-08) — 저장 구조(DB 열)는 바꾸지 않고 채널로 조회 ('공식'|'독립리서치'|'공공')
+    "meritz_research": "공식", "kiwoomresearch": "공식", "kwusa": "공식",
+    "shinhanresearch": "공식", "hmsecresearch": "공식", "HanaResearch": "공식",
+    "ssi_research": "공식", "yuantaresearch": "공식", "jw_tech": "공식",
+    "leadingR": "공식", "hanaglobalbottomup": "공식", "dsrsc": "공식",
+    "sksresearch": "공식", "KyoboRSC": "공식", "lovequant": "공식",
+    "valuefinder": "독립리서치", "kirsofficial": "공공",
+}
 _TG_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36"}
 
 
@@ -2733,12 +2744,20 @@ def tg_extract(text: str, kr_codes: dict, us_tickers: set, kr_names: dict | None
     head = re.match(r"\s*\[([^\]\n]{3,60})\]", text)
     lines = [l.strip(" ■□◆◈▶️►●💡📮★☆『』「」-*") for l in text.splitlines() if l.strip(" ■□◆◈▶️►●💡📮★☆『』「」-*")]
     title = next((l for l in lines if not (l.startswith("[") and l.endswith("]"))), lines[0] if lines else "")
-    if not codes and not us and (kr_names or us_names):   # 코드 없이 종목 이름으로 시작하는 제목
-        t0 = re.sub(r"^\[[^\]]*\]\s*", "", title).strip()
-        for n, rx in _tg_name_index(kr_names or {}, us_names or {}).items():
-            if rx.match(t0):
-                tk = (kr_names or {}).get(n) or (us_names or {}).get(n)
-                (codes if tk.endswith((".KS", ".KQ")) else us).append(tk)
+    if not codes and not us and (kr_names or us_names):   # 코드 없이 종목 이름으로 시작하는 제목 (+ 한국IR협의회 형식, 12-08)
+        cands = [re.sub(r"^\[[^\]]*\]\s*", "", title).strip()]
+        m_ir = re.search(r"리서치\s*보고서\s*[:：]\s*([^\n]+)", text) or (
+            re.search(r"(?m)^\s*[○ㅇ]\s*([^\n:：]+?)\s*[:：]\s*https?://", text) if "리서치 보고서" in text else None)
+        if m_ir:
+            cands.append(m_ir.group(1).strip())
+        idx = _tg_name_index(kr_names or {}, us_names or {})
+        for t0 in cands:
+            for n, rx in idx.items():
+                if rx.match(t0):
+                    tk = (kr_names or {}).get(n) or (us_names or {}).get(n)
+                    (codes if tk.endswith((".KS", ".KQ")) else us).append(tk)
+                    break
+            if codes or us:
                 break
     single = len(codes) + len(us) == 1
     return {"codes": codes, "us": us, "opinion": _tg_opinion(text), "target": tgt if single else None,
