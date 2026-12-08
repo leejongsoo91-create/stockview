@@ -189,7 +189,22 @@ function _drRender() {
       const secEtfs = etfs.filter(x => !x.is_benchmark);
       const inTop = secEtfs.filter(x => x.flow_m > 0).sort((a, b) => b.flow_m - a.flow_m).slice(0, 3);
       const outTop = secEtfs.filter(x => x.flow_m < 0).sort((a, b) => a.flow_m - b.flow_m).slice(0, 3);
-      const usShorts = usF.short_top3 || [], usIns = usF.insider_top3 || [];
+      const usDtc = usF.short_dtc_top3 || [], usChg = usF.short_chg_top3 || [], usShorts = usF.short_top3 || [], usIns = usF.insider_top3 || [];
+      const fmtMd = s => s && String(s).length >= 10 ? `${Number(String(s).slice(5, 7))}/${Number(String(s).slice(8, 10))}` : (s || '');
+      const fmtSh = v => v == null ? '—' : (Math.abs(v) >= 1e6 ? `${(v / 1e6).toFixed(1)}M주` : `${Math.round(v / 1e3).toLocaleString('en-US')}K주`);
+      const shortCard = (usDtc.length || usChg.length) ? `
+            <div class="dr-fl-card">
+              <div class="dr-fl-ct">공식 2주 공매도 잔고 <small>FINRA</small></div>
+              <div class="dr-fl-subv">결제 ${_drE(fmtMd(usF.short_settlement_date))} · 발표 ${_drE(fmtMd(usF.short_publish_date))}${usF.short_publish_estimated ? '(추정)' : ''} (2주 단위 · 며칠 지연)</div>
+              ${usDtc.length ? `<div class="dr-fl-side">상환 소요일(DTC) 상위 3</div>${usDtc.map(s => `<div class="dr-fl-kv"><div class="dr-fl-tk"><b>${_drE(s.ticker)}</b><small>${_drE(s.name)}</small></div><b class="down">${Number(s.days_to_cover).toFixed(2)}일</b></div><div class="dr-fl-subv">잔고 ${_drE(fmtSh(s.short_qty))}${s.change_pct != null ? ` · 직전비 ${s.change_pct > 0 ? '+' : ''}${Number(s.change_pct).toFixed(1)}%` : ''}</div>`).join('')}` : ''}
+              ${usChg.length ? `<div class="dr-fl-side">직전 대비 잔고 증가율 상위 3</div>${usChg.map(s => `<div class="dr-fl-kv"><div class="dr-fl-tk"><b>${_drE(s.ticker)}</b><small>${_drE(s.name)}</small></div><b class="down">+${Number(s.change_pct).toFixed(1)}%</b></div><div class="dr-fl-subv">${_drE(fmtSh(s.prev_short_qty))}→${_drE(fmtSh(s.short_qty))} · DTC ${Number(s.days_to_cover).toFixed(1)}일</div>`).join('')}` : ''}
+              <p class="dr-fl-note">기준: 시총 $50억·일평균 거래대금 $1억 이상 보통주(증가율은 분할·10만주 미만 제외)</p>
+            </div>` : `
+            <div class="dr-fl-card">
+              <div class="dr-fl-ct">공매도 비율 상위 3 <small>FINRA</small></div>
+              ${usShorts.map(s => `<div class="dr-fl-kv"><div class="dr-fl-tk"><b>${_drE(s.ticker)}</b><small>${_drE(s.name)}</small></div><b class="down">${Number(s.short_ratio_pct).toFixed(2)}%</b></div><div class="dr-fl-subv">거래대금 $${Number(s.amount_m).toLocaleString('en-US')}M</div>`).join('')}
+              <p class="dr-fl-note">기준: 정규장 거래대금 $1억 이상</p>
+            </div>`;
       H.push(`<section class="dr-sec" id="dr-s-flow"><h3>수급 <small class="dr-h-sub">${_drE(fmtYmd(krF.date))} 국내 마감 · KRX+NXT 통합</small></h3>
         <p class="dr-sub">네이버 투자자별 순위(KRX·NXT 각 상위 50) 합산 · 보통주만(ETF·ETN 제외) · 막대 = 통합 금액, 회색 글씨 = 거래소별 내역</p>
         ${flR.kr && flR.kr.line ? `<p class="dr-lead1">${_drNum(_drE(_drClean(flR.kr.line)))}</p>` : ''}
@@ -206,14 +221,10 @@ function _drRender() {
         </div>
         ${(fCmp.krx_max_edge != null && iCmp.krx_max_edge != null) ? `<p class="dr-fl-foot">목록에 없는 쪽 값의 최대 오차: 외국인 NXT ±${fCmp.nxt_max_edge}억·KRX ±${fCmp.krx_max_edge}억, 기관 NXT ±${iCmp.nxt_max_edge}억·KRX ±${iCmp.krx_max_edge}억 (각 목록 50위 금액)${bothOk ? ' — 위 12종목은 모두 두 거래소 목록 안에 있어 오차 0' : ''}</p>` : ''}
         ${fl.us ? `<div class="dr-fl-us">
-          <h4 class="dr-fl-ush">🇺🇸 미국 수급 대용 <small class="dr-h-sub">직전 미국장(${_drE(usF.basis_day || '')}) 기준</small></h4>
+          <h4 class="dr-fl-ush">🇺🇸 미국 수급 대용 <small class="dr-h-sub">직전 미국장(${_drE(usF.basis_day || '')}) · 공매도 잔고는 2주 단위</small></h4>
           ${flR.us && flR.us.line ? `<p class="dr-fl-usl">${_drNum(_drE(_drClean(flR.us.line)))}</p>` : ''}
           <div class="dr-fl-us-grid">
-            <div class="dr-fl-card">
-              <div class="dr-fl-ct">공매도 비율 상위 3 <small>FINRA</small></div>
-              ${usShorts.map(s => `<div class="dr-fl-kv"><div class="dr-fl-tk"><b>${_drE(s.ticker)}</b><small>${_drE(s.name)}</small></div><b class="down">${Number(s.short_ratio_pct).toFixed(2)}%</b></div><div class="dr-fl-subv">거래대금 $${Number(s.amount_m).toLocaleString('en-US')}M</div>`).join('')}
-              <p class="dr-fl-note">기준: 정규장 거래대금 $1억 이상</p>
-            </div>
+            ${shortCard}
             <div class="dr-fl-card">
               <div class="dr-fl-ct">섹터 ETF 자금 흐름 <small>SPDR</small></div>
               ${spyE ? `<div class="dr-fl-kv"><div class="dr-fl-tk"><b>SPY</b><small>S&P 500</small></div><b class="${clsV(spyE.flow_m)}">${_drE(fmtM(spyE.flow_m))}</b></div>` : ''}
