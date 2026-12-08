@@ -842,6 +842,7 @@ function openStockModal(ticker) {
   // 뉴스 버튼 — News 탭으로 이동 후 ticker 키워드 자동 설정
   const newsBtn = document.getElementById('sm-news-btn');
   if (newsBtn) {
+    newsBtn.style.display = '';
     newsBtn.onclick = () => {
       closeStockModal();
       switchView('news');
@@ -1244,7 +1245,9 @@ function _showUsMode() {
 
 // ── KR 종목 모달 (4-67) ──────────────────────────────────────────────────────
 function openKrStockModal(ticker) {
-  const s = _krStocks.find(x => x.ticker === ticker);
+  // 스크리너 탭 미방문 시 `_krStocks`(내부 변수)는 비어있을 수 있음 — 공용 `window._krStocks` 우선 조회
+  const krList = (window._krStocks && window._krStocks.length) ? window._krStocks : _krStocks;
+  const s = krList.find(x => x.ticker === ticker);
   if (!s) { navigateToChart(ticker); return; }
 
   const modal = document.getElementById('stock-modal');

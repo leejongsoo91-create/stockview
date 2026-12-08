@@ -34,6 +34,7 @@ async function initHeatmap() {
     loadDailySignalMap(),
   ]);
   _hmStocks    = stocks;
+  if (!window._scStocks || !window._scStocks.length) window._scStocks = stocks;
   _hmSignalMap = sigMap;
   _hmMembers = {
     sp500:       new Set(members.sp500),
@@ -70,6 +71,9 @@ async function initHeatmap() {
           document.getElementById('heatmap-container').innerHTML =
             '<div style="text-align:center;padding:80px;color:var(--muted)">🇰🇷 국내주식 로딩 중…</div>';
           _krHmStocks = await api('/api/kr-stocks');
+        }
+        if (_krHmStocks.length && (!window._krStocks || window._krStocks.length < _krHmStocks.length)) {
+          window._krStocks = _krHmStocks;
         }
         renderKrHeatmap();
       } else {
@@ -501,6 +505,7 @@ function renderHeatmap() {
       tooltip.style.display = 'none';
     })
     .on('click', (event, d) => {
+      tooltip.style.display = 'none';
       if (typeof openStockModal === 'function' && window._scStocks && window._scStocks.length)
         openStockModal(d.data.ticker);
       else
@@ -523,25 +528,81 @@ function renderHeatmap() {
     const tickerSize = Math.min(13, Math.max(7, cw / 5));
     const pctSize    = Math.min(11, Math.max(7, cw / 6));
     const showPct    = ch >= 30 && cw >= 28;
+    const koName     = d.data.name_ko ? usKoName(d.data) : '';
+    const hasKo      = Boolean(koName && koName !== d.data.ticker);
 
-    g.append('text')
-      .attr('x', cw / 2).attr('y', showPct ? ch / 2 - 7 : ch / 2 + 1)
-      .attr('text-anchor', 'middle').attr('dominant-baseline', 'middle')
-      .attr('fill', 'rgba(255,255,255,.95)')
-      .attr('font-size', tickerSize + 'px').attr('font-weight', '700')
-      .attr('pointer-events', 'none')
-      .attr('clip-path', 'url(#' + clipId + ')')
-      .text(d.data.ticker);
+    // 칸 너비에 맞춰 한글 이름 줄이기 (국내 maxChars 방식 + 한글/영문 폭 보정)
+    let displayKo = koName;
+    if (hasKo) {
+      const maxW = Math.max(0, cw - 6);
+      const charW = ch => (ch.charCodeAt(0) > 127 ? 1.0 : ch === ' ' ? 0.35 : 0.62) * tickerSize;
+      let used = 0, cut = koName.length;
+      for (let i = 0; i < koName.length; i++) {
+        used += charW(koName[i]);
+        if (used > maxW) { cut = i; break; }
+      }
+      if (cut < koName.length) {
+        const ellW = tickerSize * 0.95;
+        let w = 0, k = 0;
+        while (k < cut && w + charW(koName[k]) + ellW <= maxW) { w += charW(koName[k]); k++; }
+        displayKo = koName.slice(0, Math.max(1, k)).trimEnd() + '…';
+      }
+    }
 
-    if (showPct) {
+    const show3Line = hasKo && ch >= 46 && cw >= 44;
+    const showKo2   = hasKo && showPct && !show3Line && (cw >= 36 || displayKo === koName);
+
+    if (show3Line) {
+      const subSize  = Math.min(10, Math.max(7, tickerSize - 2));
+      const lineGap1 = Math.max(10, Math.round(tickerSize * 0.62 + subSize * 0.58));
+      const lineGap2 = Math.max(10, Math.round(subSize * 0.58 + pctSize * 0.62));
+
       g.append('text')
-        .attr('x', cw / 2).attr('y', ch / 2 + 9)
+        .attr('x', cw / 2).attr('y', ch / 2 - lineGap1)
         .attr('text-anchor', 'middle').attr('dominant-baseline', 'middle')
-        .attr('fill', 'rgba(255,255,255,.80)')
+        .attr('fill', 'rgba(255,255,255,.95)')
+        .attr('font-size', tickerSize + 'px').attr('font-weight', '700')
+        .attr('pointer-events', 'none')
+        .attr('clip-path', 'url(#' + clipId + ')')
+        .text(displayKo);
+
+      g.append('text')
+        .attr('x', cw / 2).attr('y', ch / 2)
+        .attr('text-anchor', 'middle').attr('dominant-baseline', 'middle')
+        .attr('fill', 'rgba(255,255,255,.72)')
+        .attr('font-size', subSize + 'px').attr('font-weight', '600')
+        .attr('pointer-events', 'none')
+        .attr('clip-path', 'url(#' + clipId + ')')
+        .text(d.data.ticker);
+
+      g.append('text')
+        .attr('x', cw / 2).attr('y', ch / 2 + lineGap2)
+        .attr('text-anchor', 'middle').attr('dominant-baseline', 'middle')
+        .attr('fill', 'rgba(255,255,255,.85)')
         .attr('font-size', pctSize + 'px')
         .attr('pointer-events', 'none')
         .attr('clip-path', 'url(#' + clipId + ')')
         .text(fmtPct(d.data.change_pct));
+    } else {
+      g.append('text')
+        .attr('x', cw / 2).attr('y', showPct ? ch / 2 - 7 : ch / 2 + 1)
+        .attr('text-anchor', 'middle').attr('dominant-baseline', 'middle')
+        .attr('fill', 'rgba(255,255,255,.95)')
+        .attr('font-size', tickerSize + 'px').attr('font-weight', '700')
+        .attr('pointer-events', 'none')
+        .attr('clip-path', 'url(#' + clipId + ')')
+        .text(showKo2 ? displayKo : d.data.ticker);
+
+      if (showPct) {
+        g.append('text')
+          .attr('x', cw / 2).attr('y', ch / 2 + 8)
+          .attr('text-anchor', 'middle').attr('dominant-baseline', 'middle')
+          .attr('fill', 'rgba(255,255,255,.80)')
+          .attr('font-size', pctSize + 'px')
+          .attr('pointer-events', 'none')
+          .attr('clip-path', 'url(#' + clipId + ')')
+          .text(fmtPct(d.data.change_pct));
+      }
     }
   });
 }
@@ -754,7 +815,13 @@ function renderKrHeatmap() {
     const g = svg.append('g')
       .attr('transform', `translate(${d.x0},${d.y0})`)
       .attr('cursor', 'pointer')
-      .on('click', () => navigateToChart(d.data.ticker))
+      .on('click', () => {
+        tooltip.style.display = 'none';
+        if (typeof openKrStockModal === 'function' && window._krStocks && window._krStocks.length)
+          openKrStockModal(d.data.ticker);
+        else
+          navigateToChart(d.data.ticker);
+      })
       .on('mouseover', (e) => {
         e.stopPropagation();
         tooltip.style.display = 'block';
