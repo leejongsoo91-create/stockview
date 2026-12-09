@@ -182,7 +182,80 @@ const _bf = {
 const _BR_FALLBACK_KR = ['005930.KS', '000660.KS', '373220.KS', '005380.KS'];
 const _BR_FALLBACK_US = ['NVDA', 'AAPL', 'TSLA', 'MSFT'];
 const _BR_NEG_KW = /(거래정지|관리종목|상장폐지|불성실공시|횡령|배임|유상증자|전환사채|단기과열|투자경고|투자위험|감사의견거절|회생절차|파산)/;
+const _BR_SUB_KW = /(종속회사|자회사)/;
+const _BR_RELEASE_KW = /(거래정지해제|지정해제|거래정지및정지해제|매매거래정지해제)/;
 const _BR_MKT_KW = /(사이드카|서킷브레이커|매매거래정지.*코스피|매매거래정지.*코스닥)/;
+
+function _brIsNegDisc(d, isDart) {
+  const ttl = String((d && d.title) || '');
+  if (!ttl) return false;
+  // 종속회사·자회사 공시는 모회사 악재·경보에서 제외
+  if (_BR_SUB_KW.test(ttl)) return false;
+  // 거래정지 해제 등 해제성 공시는 악재에서 제외
+  if (_BR_RELEASE_KW.test(ttl.replace(/\s+/g, ''))) return false;
+  if (isDart && d.tone === 'neg') return true;
+  return _BR_NEG_KW.test(ttl);
+}
+
+// 미국 시총 상위 대표 종목 (Class 중복 방지)
+function _brTopUsTickers(limit = 6) {
+  const list = (_bf.usStocks || [])
+    .filter(s => s && s.ticker && !s.non_common && Number(s.market_cap) > 0)
+    .sort((a, b) => Number(b.market_cap || 0) - Number(a.market_cap || 0));
+  if (!list.length) return [..._BR_FALLBACK_US];
+  const out = [];
+  const seen = new Set();
+  for (const s of list) {
+    if (s.ticker === 'GOOG' && seen.has('GOOGL')) continue;
+    if (s.ticker === 'GOOGL' && seen.has('GOOG')) continue;
+    if (s.ticker === 'BRK/A' && seen.has('BRK/B')) continue;
+    if (s.ticker === 'BRK/B' && seen.has('BRK/A')) continue;
+    seen.add(s.ticker);
+    out.push(s.ticker);
+    if (out.length >= limit) break;
+  }
+  return out.length ? out : [..._BR_FALLBACK_US];
+}
+
+// 데일리 시황 리포트 최신 판 선택 (날짜 내림차순 → 저녁 > 아침 → 생성시각 내림차순)
+function _brPickLatestReport(reports) {
+  if (!Array.isArray(reports) || !reports.length) return null;
+  const kindRank = (r) => {
+    const k = String((r && r.kind) || '').toLowerCase();
+    if (k === 'evening') return 2;
+    if (k === 'morning') return 1;
+    const id = String((r && r.id) || '');
+    if (id.endsWith('-evening')) return 2;
+    if (id.endsWith('-morning')) return 1;
+    return 0;
+  };
+  const dateOf = (r) => String((r && r.date) || String((r && r.id) || '').slice(0, 10));
+  const tsOf = (r) => {
+    const t = Date.parse((r && r.made_at) || '');
+    return isFinite(t) ? t : 0;
+  };
+  return [...reports].sort((a, b) => {
+    const da = dateOf(a), db = dateOf(b);
+    if (da !== db) return db.localeCompare(da);
+    const ka = kindRank(a), kb = kindRank(b);
+    if (ka !== kb) return kb - ka;
+    return tsOf(b) - tsOf(a);
+  })[0];
+}
+
+function _brReportBadgeLabel(rep) {
+  if (!rep) return '📰 최신 시황';
+  const k = String(rep.kind || (String(rep.id || '').endsWith('-evening') ? 'evening' : 'morning')).toLowerCase();
+  const isEve = k === 'evening';
+  const rawTitle = String(rep.title || '').trim();
+  if (rawTitle) {
+    if (/^[🌅🌙]/.test(rawTitle)) return rawTitle;
+    return `${isEve ? '🌙' : '🌅'} ${rawTitle}`;
+  }
+  const dt = String(rep.date || String(rep.id || '').slice(0, 10));
+  const md = dt.length >= 10 ? `${Number(dt.slice(5, 7))}/${Number(dt.slice(8, 10))}` : '';
+  return isEve ? `🌙 저녁 시황${md ? ' ' + md : ''}` : `🌅 아침 시황${md ? ' ' + md : ''}`;
+}
 
 // ── 초기화 & DOM 재배치 (index.html 무수정) ────────────────────────────────────
 function initBrief() {
@@ -472,7 +545,11 @@ function briefRtTickers() {
     if (s && s.ticker) out.push(s.ticker);
   });
   const hasMy = (typeof WL !== 'undefined' && WL.load().length > 0) || (typeof PT !== 'undefined' && PT.tickers().length > 0) || out.length > 0;
-  if (!hasMy) return [..._BR_FALLBACK_KR, ..._BR_FALLBACK_US];
+  if (!hasMy) {
+    return _brMarketPhase().key === 'us_open'
+      ? _brTopUsTickers(6)
+      : [..._BR_FALLBACK_KR, ..._BR_FALLBACK_US];
+  }
   return out;
 }
 
@@ -488,9 +565,13 @@ function _brMarketPhase() {
   if (usOpen) {
     return {
       key: 'us_open', label: '🌙 미국 장중',
-      hint: '지금 열리는 미국 보유·관심 종목 중심',
+      hint: '지금 열리는 미국 종목 중심 · 국내는 오늘 결과',
       idxKeys: ['S&P 500', 'NASDAQ', 'USD/KRW', 'KOSPI'],
       preferMarket: 'us',
+      activeMarket: 'us',
+      primaryMarket: 'us',
+      closedMarket: 'kr',
+      closedLabel: '오늘 국내 결과',
     };
   }
   if (kDay === 0 || kDay === 6) {
@@ -499,6 +580,10 @@ function _brMarketPhase() {
       hint: '최근 마감 기준 내 종목 정리 · 다음 일정',
       idxKeys: ['KOSPI', 'KOSDAQ', 'S&P 500', 'USD/KRW'],
       preferMarket: 'all',
+      activeMarket: null,
+      primaryMarket: 'all',
+      closedMarket: null,
+      closedLabel: '',
     };
   }
   if (kMin >= 7 * 60 && kMin < 9 * 60) {
@@ -507,21 +592,33 @@ function _brMarketPhase() {
       hint: '간밤 미국장 → 내 종목 영향 · 오늘 일정 체크',
       idxKeys: ['S&P 500', 'NASDAQ', 'PHLX Semi', 'USD/KRW'],
       preferMarket: 'us',
+      activeMarket: null,
+      primaryMarket: 'us',
+      closedMarket: 'kr',
+      closedLabel: '전일 국내 결과',
     };
   }
   if (kMin >= 9 * 60 && kMin < 15 * 60 + 30) {
     return {
       key: 'kr_open', label: '🔴 국내 장중',
-      hint: '실시간 내 종목 시세 + 조건검색 신호',
+      hint: '실시간 국내 내 종목 시세 + 조건검색 신호',
       idxKeys: ['KOSPI', 'KOSDAQ', 'USD/KRW', 'US Tech 100'],
       preferMarket: 'kr',
+      activeMarket: 'kr',
+      primaryMarket: 'kr',
+      closedMarket: 'us',
+      closedLabel: '간밤 미국 결과',
     };
   }
   return {
     key: 'kr_after', label: '🏁 장 마감',
-    hint: '오늘 내 종목 결과 · 시간외·미국 선물 체크',
+    hint: '오늘 국내 마감 결과 · 시간외·미국 선물 체크',
     idxKeys: ['KOSPI', 'KOSDAQ', 'USD/KRW', 'US Tech 100'],
     preferMarket: 'kr',
+    activeMarket: null,
+    primaryMarket: 'kr',
+    closedMarket: 'us',
+    closedLabel: '간밤 미국 결과',
   };
 }
 
@@ -541,7 +638,7 @@ function _brStockLookup() {
   return { byTicker, byCode, byName };
 }
 
-function _brCollectStocks(lk) {
+function _brCollectStocks(lk, phase) {
   const map = new Map(); // ticker -> { ticker, roles: Set, mainRole }
   const add = (tk, role) => {
     if (!tk) return;
@@ -559,11 +656,18 @@ function _brCollectStocks(lk) {
   let isDemo = false;
   if (map.size === 0) {
     isDemo = true;
-    const fb = [..._BR_FALLBACK_KR, ..._BR_FALLBACK_US].filter(t => lk.byTicker.has(t));
-    if (fb.length) fb.forEach(t => add(t, '대표'));
-    else {
-      (_bf.krStocks || []).slice(0, 4).forEach(s => add(s.ticker, '대표'));
-      (_bf.usStocks || []).slice(0, 4).forEach(s => add(s.ticker, '대표'));
+    if (phase && phase.key === 'us_open') {
+      // 미국 장중 빈 상태: 미국 시총 상위 대표 종목
+      const usTop = _brTopUsTickers(6).filter(t => lk.byTicker.has(t));
+      if (usTop.length) usTop.forEach(t => add(t, '대표'));
+      else (_bf.usStocks || []).slice(0, 6).forEach(s => add(s.ticker, '대표'));
+    } else {
+      const fb = [..._BR_FALLBACK_KR, ..._BR_FALLBACK_US].filter(t => lk.byTicker.has(t));
+      if (fb.length) fb.forEach(t => add(t, '대표'));
+      else {
+        (_bf.krStocks || []).slice(0, 4).forEach(s => add(s.ticker, '대표'));
+        (_bf.usStocks || []).slice(0, 4).forEach(s => add(s.ticker, '대표'));
+      }
     }
   }
 
@@ -654,6 +758,11 @@ function _brAnalyzeStocks(items, ev, phase) {
   const analyzed = items.map(s => {
     const pct = Number(s.change_pct || 0);
     const absPct = Math.abs(pct);
+    const market = s._isKr ? 'kr' : 'us';
+    // 지금 열린 시장 여부 (장중 시간대엔 열린 시장 종목만 「지금 움직임」 점수 반영)
+    const isLiveMarket = phase.activeMarket ? (phase.activeMarket === market) : true;
+    const isPrimaryMarket = phase.primaryMarket === 'all' || phase.primaryMarket === market;
+
     // 평소 일평균 변동 근사치 (52주 고저폭 기반, ATR 대용)
     const rangePct = (s.week52_high && s.week52_low && s.price > 0)
       ? ((s.week52_high - s.week52_low) / s.price) * 100 : 35;
@@ -670,35 +779,37 @@ function _brAnalyzeStocks(items, ev, phase) {
       else icons.push({ ico, tip });
     };
 
-    // 1) 평소 대비 큰 움직임
-    if (relMove >= 2.0 || absPct >= 5.0) {
-      score += Math.min(35, 18 + Math.round(relMove * 5));
-      const lbl = pct >= 0 ? `큰 상승 (평소 ${relMove.toFixed(1)}배)` : `큰 하락 (평소 ${relMove.toFixed(1)}배)`;
-      reasons.push({ label: lbl, cls: pct >= 0 ? 'br-b-up' : 'br-b-down', plain: pct >= 0 ? '평소보다 크게 올랐어요' : '평소보다 크게 떨어졌어요' });
-      if (pct <= -5.0 || (pct <= -4.0 && relMove >= 2.4)) {
-        hasAlert = true;
-        alerts.push({
-          id: `drop:${s.ticker}`,
-          kind: '급락',
-          ticker: s.ticker,
-          name: _brDispName(s),
-          role: s._role,
-          text: `${_brDispName(s)}(${s._role}) ${pct.toFixed(2)}% 급락 · 평소 변동폭 대비 ${relMove.toFixed(1)}배`,
-        });
+    // 1) 지금 움직임 (열린 시장 종목만 점수·급락 경보 반영, 닫힌 시장은 0점)
+    if (isLiveMarket) {
+      if (relMove >= 2.0 || absPct >= 5.0) {
+        score += Math.min(35, 18 + Math.round(relMove * 5));
+        const lbl = pct >= 0 ? `큰 상승 (평소 ${relMove.toFixed(1)}배)` : `큰 하락 (평소 ${relMove.toFixed(1)}배)`;
+        reasons.push({ label: lbl, cls: pct >= 0 ? 'br-b-up' : 'br-b-down', plain: pct >= 0 ? '평소보다 크게 올랐어요' : '평소보다 크게 떨어졌어요' });
+        if (pct <= -5.0 || (pct <= -4.0 && relMove >= 2.4)) {
+          hasAlert = true;
+          alerts.push({
+            id: `drop:${s.ticker}`,
+            kind: '급락',
+            ticker: s.ticker,
+            name: _brDispName(s),
+            role: s._role,
+            text: `${_brDispName(s)}(${s._role}) ${pct.toFixed(2)}% 급락 · 평소 변동폭 대비 ${relMove.toFixed(1)}배`,
+          });
+        }
+      } else if (absPct >= 2.5) {
+        score += Math.min(18, Math.round(absPct * 3.5));
+        reasons.push({ label: pct >= 0 ? '강세 흐름' : '약세 흐름', cls: pct >= 0 ? 'br-b-up' : 'br-b-down', plain: pct >= 0 ? '오름세가 두드러졌어요' : '내림세가 두드러졌어요' });
+      } else {
+        score += absPct * 1.8;
       }
-    } else if (absPct >= 2.5) {
-      score += Math.min(18, Math.round(absPct * 3.5));
-      reasons.push({ label: pct >= 0 ? '강세 흐름' : '약세 흐름', cls: pct >= 0 ? 'br-b-up' : 'br-b-down', plain: pct >= 0 ? '오름세가 두드러졌어요' : '내림세가 두드러졌어요' });
-    } else {
-      score += absPct * 1.8;
     }
 
-    // 2) 오늘 공시 · 증권사 목표가 변경
+    // 2) 오늘 공시 · 증권사 목표가 변경 (종속회사·자회사 공시는 악재·경보 제외)
     const darts = ev.dartByTk.get(s.ticker) || [];
     const kdiscs = ev.krDiscByTk.get(s.ticker) || [];
     const digs = ev.digestByTk.get(s.ticker) || [];
-    const negDart = darts.find(d => d.tone === 'neg' || _BR_NEG_KW.test(d.title || ''));
-    const negKrx  = kdiscs.find(d => _BR_NEG_KW.test(d.title || ''));
+    const negDart = darts.find(d => _brIsNegDisc(d, true));
+    const negKrx  = kdiscs.find(d => _brIsNegDisc(d, false));
     if (negDart || negKrx) {
       score += 30;
       hasAlert = true;
@@ -714,15 +825,18 @@ function _brAnalyzeStocks(items, ev, phase) {
         text: `${_brDispName(s)}(${s._role}) 공시 — ${ttl.slice(0, 48)}`,
       });
     } else if (darts.length || kdiscs.length) {
-      score += 18;
-      const topD = darts[0] || kdiscs[0];
-      const isPos = topD.tone === 'pos';
+      const directD = darts.find(d => !_BR_SUB_KW.test(d.title || '')) || kdiscs.find(d => !_BR_SUB_KW.test(d.title || ''));
+      const topD = directD || darts[0] || kdiscs[0];
       const ttl = String(topD.title || '');
-      const easyDisc = isPos ? '좋은 회사 소식이 발표됐어요'
+      const isSub = _BR_SUB_KW.test(ttl);
+      const isPos = !isSub && topD.tone === 'pos';
+      score += isSub ? 8 : 18;
+      const easyDisc = isSub ? '종속·자회사 관련 공시가 올라왔어요'
+        : isPos ? '좋은 회사 소식이 발표됐어요'
         : /(임원|주요주주|최대주주|주식등의대량보유)/.test(ttl) ? '주요 주주 지분 변동 소식이 올라왔어요'
         : '새 회사 공식 발표가 올라왔어요';
       reasons.push({ label: isPos ? '호재 공시' : '최근 공시', cls: isPos ? 'br-b-ok' : 'br-b-pv', plain: easyDisc });
-      addIco('🔔', `공시: ${ttl}`);
+      addIco('🔔', `${isSub ? '자회사 공시' : '공시'}: ${ttl}`);
     }
 
     const tgtChg = digs.find(r => r.chg === 'up' || r.chg === 'down' || (r.opinion && r.prev_opinion && r.opinion !== r.prev_opinion));
@@ -774,17 +888,28 @@ function _brAnalyzeStocks(items, ev, phase) {
 
     if (hasAlert) icons.unshift({ ico: '⚠', tip: '급락 또는 악재 공시 경보' });
 
-    // 보유/모의 가산 + 현재 장 시간대 시장 가산
+    // 보유/모의 가산 + 현재 장 시간대 시장 가산 (열린 시장 우선)
     if (s._role === '보유' || s._role === '모의') score += 5;
-    if ((phase.preferMarket === 'kr' && s._isKr) || (phase.preferMarket === 'us' && !s._isKr)) score += 6;
+    if (phase.activeMarket) {
+      if (isLiveMarket) score += 16;
+    } else if (isPrimaryMarket && phase.primaryMarket !== 'all') {
+      score += 6;
+    }
 
     // 이유 한 줄 요약
     const whyParts = reasons.slice(0, 2).map(r => r.plain);
+    const closedTag = !isLiveMarket && phase.closedLabel ? phase.closedLabel : '';
     const whyText = whyParts.length
-      ? whyParts.join(' · ')
-      : `${s._role} 종목 중 변동폭(${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)이 눈에 띄어 올라왔어요`;
+      ? (closedTag ? `${closedTag} · ${whyParts.join(' · ')}` : whyParts.join(' · '))
+      : closedTag
+        ? `${closedTag} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`
+        : `${s._role} 종목 중 변동폭(${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)이 눈에 띄어 올라왔어요`;
 
-    return { ...s, _pct: pct, _estVol: estVol, _relMove: relMove, _score: score, _reasons: reasons, _icons: icons, _why: whyText, _hasAlert: hasAlert };
+    return {
+      ...s, _pct: pct, _estVol: estVol, _relMove: relMove, _score: score,
+      _reasons: reasons, _icons: icons, _why: whyText, _hasAlert: hasAlert,
+      _isLiveMarket: isLiveMarket, _isPrimaryMarket: isPrimaryMarket,
+    };
   });
 
   // 시장 경보 (사이드카/서킷브레이커/지수 급락)
@@ -824,12 +949,20 @@ function _brAnalyzeStocks(items, ev, phase) {
       const r = s._reasons.find(x => x.label.startsWith('조건검색'));
       if (_brAppendLog('signal', s.ticker, nm, `${nm} ${r.label} (${s._pct >= 0 ? '+' : ''}${s._pct.toFixed(2)}%)`)) logged = true;
     }
-    if (Math.abs(s._pct) >= 5.0) {
+    if (s._isLiveMarket && Math.abs(s._pct) >= 5.0) {
       if (_brAppendLog('move', s.ticker, nm, `${nm} ${s._pct >= 0 ? '+' : ''}${s._pct.toFixed(2)}% 큰 움직임`)) logged = true;
     }
   });
 
-  analyzed.sort((a, b) => (b._score - a._score) || (Math.abs(b._pct) - Math.abs(a._pct)));
+  analyzed.sort((a, b) => {
+    if (phase.activeMarket) {
+      // 닫힌 시장 종목은 경보가 없는 한 열린 시장 종목보다 뒤로
+      const pa = (a._isLiveMarket || a._hasAlert) ? 1 : 0;
+      const pb = (b._isLiveMarket || b._hasAlert) ? 1 : 0;
+      if (pa !== pb) return pb - pa;
+    }
+    return (b._score - a._score) || (Math.abs(b._pct) - Math.abs(a._pct));
+  });
   return { analyzed, alerts, logged };
 }
 
@@ -851,47 +984,99 @@ function _brRoleBadge(role) {
   return '<span class="br-badge br-b-muted">대표</span>';
 }
 
-// ── 규칙 기반 쉬운 말 1~2문장 생성 (전문 용어 0개) ────────────────────────────
+// ── 시간대별 대상 시장 분리 헬퍼 ──────────────────────────────────────────────
+function _brSplitByPhase(analyzed, phase) {
+  const kr = analyzed.filter(s => s._isKr);
+  const us = analyzed.filter(s => !s._isKr);
+  if (phase.primaryMarket === 'us') {
+    return { main: us, sub: kr, mainMarket: 'us', subLabel: phase.closedLabel || '오늘 국내 결과' };
+  }
+  if (phase.primaryMarket === 'kr') {
+    return { main: kr, sub: us, mainMarket: 'kr', subLabel: phase.closedLabel || '간밤 미국 결과' };
+  }
+  return { main: analyzed, sub: [], mainMarket: 'all', subLabel: '' };
+}
+
+// ── 규칙 기반 쉬운 말 1~2문장 생성 (전문 용어 0개, 시간대별 시장 분리) ─────────
 function _brBuildPlainSentence(analyzed, isDemo, phase, alerts) {
   if (!analyzed.length) {
     return '시세 데이터를 불러오고 있어요. 관심종목을 등록하면 내 종목 기준으로 바로 요약해 드립니다.';
   }
-  const n = analyzed.length;
-  const up = analyzed.filter(s => s._pct > 0).length;
-  const dn = analyzed.filter(s => s._pct < 0).length;
-  const avg = analyzed.reduce((acc, s) => acc + s._pct, 0) / n;
-  const who = isDemo ? '주요 대표 종목' : '내 종목';
-  const timeLead = phase.key === 'pre_kr' ? '간밤 기준 '
-    : phase.key === 'kr_open' ? '지금 '
-    : phase.key === 'us_open' ? '지금 미국장에서 '
-    : '오늘 ';
+  const { main, sub, mainMarket, subLabel } = _brSplitByPhase(analyzed, phase);
 
-  let s1;
-  if (up === n) s1 = `${timeLead}${who} ${n}개가 모두 오르고 있어요(평균 <b class="up">+${avg.toFixed(2)}%</b>).`;
-  else if (dn === n) s1 = `${timeLead}${who} ${n}개가 모두 내리고 있어요(평균 <b class="down">${avg.toFixed(2)}%</b>).`;
-  else {
-    const cls = avg > 0 ? 'up' : avg < 0 ? 'down' : '';
-    const avgTxt = `${avg >= 0 ? '+' : ''}${avg.toFixed(2)}%`;
-    s1 = `${timeLead}${who} ${n}개 중 <b class="up">${up}개 오르고</b> <b class="down">${dn}개 내렸어요</b>(평균 <b class="${cls}">${avgTxt}</b>).`;
-  }
+  const whoMap = {
+    us: isDemo ? '미국 대표 종목' : '내 미국 종목',
+    kr: isDemo ? '국내 대표 종목' : '내 국내 종목',
+    all: isDemo ? '주요 대표 종목' : '내 종목',
+  };
+  const who = whoMap[mainMarket] || (isDemo ? '주요 대표 종목' : '내 종목');
+  const timeLead = phase.key === 'us_open' ? '지금 미국장에서 '
+    : phase.key === 'kr_open' ? '지금 국내장에서 '
+    : phase.key === 'pre_kr' ? '간밤 미국장에서 '
+    : phase.key === 'kr_after' ? '오늘 국내장에서 '
+    : '최근 마감 기준 ';
+  const liveTense = (phase.key === 'us_open' || phase.key === 'kr_open');
 
-  // 가장 크게 움직인 종목 1개 + 쉬운 이유
-  const byMove = [...analyzed].sort((a, b) => Math.abs(b._pct) - Math.abs(a._pct));
-  const top = byMove[0];
-  let s2 = '';
-  if (top) {
-    const nm = _brEsc(_brDispName(top));
-    const cls = top._pct >= 0 ? 'up' : 'down';
-    const pctStr = `${top._pct >= 0 ? '+' : ''}${top._pct.toFixed(2)}%`;
-    const dirWord = top._pct >= 0 ? '가장 크게 오른' : '가장 크게 내린';
-    const easyReason = (top._reasons.find(r => !r.label.includes('흐름')) || top._reasons[0])?.plain;
-    if (easyReason) {
-      s2 = ` ${dirWord} 종목은 <b>${nm}</b>(<b class="${cls}">${pctStr}</b>)이고, ${_brEsc(easyReason)}.`;
+  let mainHtml = '';
+  if (main.length) {
+    const n = main.length;
+    const up = main.filter(s => s._pct > 0).length;
+    const dn = main.filter(s => s._pct < 0).length;
+    const avg = main.reduce((acc, s) => acc + s._pct, 0) / n;
+    let s1;
+    if (up === n) {
+      s1 = `${timeLead}${who} ${n}개가 모두 ${liveTense ? '오르고 있어요' : '올랐어요'}(평균 <b class="up">+${avg.toFixed(2)}%</b>).`;
+    } else if (dn === n) {
+      s1 = `${timeLead}${who} ${n}개가 모두 ${liveTense ? '내리고 있어요' : '내렸어요'}(평균 <b class="down">${avg.toFixed(2)}%</b>).`;
     } else {
-      s2 = ` ${dirWord} 종목은 <b>${nm}</b>(<b class="${cls}">${pctStr}</b>)입니다.`;
+      const cls = avg > 0 ? 'up' : avg < 0 ? 'down' : '';
+      const avgTxt = `${avg >= 0 ? '+' : ''}${avg.toFixed(2)}%`;
+      s1 = `${timeLead}${who} ${n}개 중 <b class="up">${up}개 오르고</b> <b class="down">${dn}개 내렸어요</b>(평균 <b class="${cls}">${avgTxt}</b>).`;
     }
+
+    const byMove = [...main].sort((a, b) => Math.abs(b._pct) - Math.abs(a._pct));
+    const top = byMove[0];
+    let s2 = '';
+    if (top) {
+      const nm = _brEsc(_brDispName(top));
+      const cls = top._pct >= 0 ? 'up' : 'down';
+      const pctStr = `${top._pct >= 0 ? '+' : ''}${top._pct.toFixed(2)}%`;
+      const dirWord = top._pct >= 0 ? '가장 크게 오른' : '가장 크게 내린';
+      const easyReason = (top._reasons.find(r => !r.label.includes('흐름')) || top._reasons[0])?.plain;
+      if (easyReason) {
+        s2 = ` ${dirWord} 종목은 <b>${nm}</b>(<b class="${cls}">${pctStr}</b>)이고, ${_brEsc(easyReason)}.`;
+      } else {
+        s2 = ` ${dirWord} 종목은 <b>${nm}</b>(<b class="${cls}">${pctStr}</b>)입니다.`;
+      }
+    }
+    mainHtml = s1 + s2;
+  } else {
+    mainHtml = phase.key === 'us_open'
+      ? '지금 미국장이 열려 있어요. 등록된 미국 종목이 없어 아래에 오늘 국내 마감 결과를 보여 드려요.'
+      : phase.key === 'kr_open'
+        ? '지금 국내장이 열려 있어요. 등록된 국내 종목이 없어 아래에 간밤 미국 결과를 보여 드려요.'
+        : phase.key === 'pre_kr'
+          ? '국내 장 시작 전이에요. 등록된 미국 종목이 없어 아래에 전일 국내 마감 결과를 보여 드려요.'
+          : '오늘 국내장은 마감했어요. 등록된 국내 종목이 없어 아래에 간밤 미국 결과를 보여 드려요.';
   }
-  return s1 + s2;
+
+  // 닫힌 시장 종목은 「오늘 결과」로 따로 짧게
+  let subHtml = '';
+  if (sub.length && subLabel) {
+    const sn = sub.length;
+    const sup = sub.filter(s => s._pct > 0).length;
+    const sdn = sub.filter(s => s._pct < 0).length;
+    const savg = sub.reduce((a, b) => a + b._pct, 0) / sn;
+    const scls = savg > 0 ? 'up' : savg < 0 ? 'down' : '';
+    const savgTxt = `${savg >= 0 ? '+' : ''}${savg.toFixed(2)}%`;
+    const sTop = [...sub].sort((a, b) => Math.abs(b._pct) - Math.abs(a._pct))[0];
+    const sTopTxt = sTop
+      ? ` · 최대 변동 <b>${_brEsc(_brDispName(sTop))}</b>(<b class="${sTop._pct >= 0 ? 'up' : 'down'}">${sTop._pct >= 0 ? '+' : ''}${sTop._pct.toFixed(2)}%</b>)`
+      : '';
+    subHtml = `<div class="br-plain-sub"><span class="br-plain-sub-tag">${_brEsc(subLabel)}</span> ${sn}개 중 <b class="up">${sup}상승</b> · <b class="down">${sdn}하락</b>(평균 <b class="${scls}">${savgTxt}</b>)${sTopTxt}</div>`;
+  }
+
+  return mainHtml + subHtml;
 }
 
 // ── 전체 새 브리핑 렌더 ────────────────────────────────────────────────────────
@@ -901,9 +1086,10 @@ function _brRenderNow() {
 
   const lk = _brStockLookup();
   const phase = _brMarketPhase();
-  const { items, isDemo } = _brCollectStocks(lk);
+  const { items, isDemo } = _brCollectStocks(lk, phase);
   const ev = _brBuildEventMaps(lk);
   const { analyzed, alerts } = _brAnalyzeStocks(items, ev, phase);
+  const split = _brSplitByPhase(analyzed, phase);
 
   const visibleAlerts = alerts.filter(a => !_bf.dismissedAlerts.has(a.id));
   const tsStr = _bf.lastUpdateAt
@@ -965,17 +1151,28 @@ function _brRenderNow() {
       </div>`;
   }).join('');
 
-  const upCnt = analyzed.filter(s => s._pct > 0).length;
-  const dnCnt = analyzed.filter(s => s._pct < 0).length;
-  const avgPct = analyzed.length ? analyzed.reduce((a, b) => a + b._pct, 0) / analyzed.length : 0;
+  const stripPool = split.main.length ? split.main : analyzed;
+  const upCnt = stripPool.filter(s => s._pct > 0).length;
+  const dnCnt = stripPool.filter(s => s._pct < 0).length;
+  const avgPct = stripPool.length ? stripPool.reduce((a, b) => a + b._pct, 0) / stripPool.length : 0;
   const avgCls = avgPct > 0 ? 'up' : avgPct < 0 ? 'down' : 'flat';
+  const stripLabel = isDemo
+    ? (phase.key === 'us_open' ? '미국 대표 종목' : (split.main.length && split.mainMarket === 'kr' ? '국내 대표 종목' : split.main.length && split.mainMarket === 'us' ? '미국 대표 종목' : '대표 종목'))
+    : (split.main.length && split.mainMarket === 'us' ? '내 미국 종목' : split.main.length && split.mainMarket === 'kr' ? '내 국내 종목' : '내 종목');
+  const subStripNote = (split.main.length && split.sub.length && split.subLabel)
+    ? (() => {
+      const sa = split.sub.reduce((a, b) => a + b._pct, 0) / split.sub.length;
+      const sc = sa > 0 ? 'up' : sa < 0 ? 'down' : 'flat';
+      return ` · <span style="color:var(--muted)">${_brEsc(split.subLabel)} ${split.sub.length}개 <b class="${sc}">${sa >= 0 ? '+' : ''}${sa.toFixed(2)}%</b></span>`;
+    })()
+    : '';
   const myStripHtml = isDemo
     ? `<div class="br-my-strip">
-         <span>대표 종목 <b>${analyzed.length}개</b> 중 <b class="up">${upCnt}개 상승</b> · 평균 <b class="${avgCls}">${avgPct >= 0 ? '+' : ''}${avgPct.toFixed(2)}%</b></span>
+         <span>${stripLabel} <b>${stripPool.length}개</b> 중 <b class="up">${upCnt}개 상승</b> · 평균 <b class="${avgCls}">${avgPct >= 0 ? '+' : ''}${avgPct.toFixed(2)}%</b>${subStripNote}</span>
          <span class="br-empty-guide">관심종목이 비어 있어요 <a class="br-link" onclick="switchView('screener')">종목 추가 →</a></span>
        </div>`
     : `<div class="br-my-strip">
-         <span>내 종목 <b>${analyzed.length}개</b> 중 <b class="up">${upCnt}개 상승</b>${dnCnt ? ` · <b class="down">${dnCnt}개 하락</b>` : ''} · 평균 <b class="${avgCls}">${avgPct >= 0 ? '+' : ''}${avgPct.toFixed(2)}%</b></span>
+         <span>${stripLabel} <b>${stripPool.length}개</b> 중 <b class="up">${upCnt}개 상승</b>${dnCnt ? ` · <b class="down">${dnCnt}개 하락</b>` : ''} · 평균 <b class="${avgCls}">${avgPct >= 0 ? '+' : ''}${avgPct.toFixed(2)}%</b>${subStripNote}</span>
          <a class="br-link" onclick="switchView('watchlist')">관심종목 관리 →</a>
        </div>`;
 
@@ -991,9 +1188,12 @@ function _brRenderNow() {
 
   // 2. 🗣 한 줄로 (쉬운 말 1~2문장, 용어 없이)
   const plainTxt = _brBuildPlainSentence(analyzed, isDemo, phase, visibleAlerts);
+  const plainBadge = isDemo
+    ? (phase.key === 'us_open' ? '미국 대표 종목 기준' : '대표 종목 기준')
+    : '내 종목 기준';
   const sec2Html = `
     <section class="br-plain" id="br-sec-plain">
-      <div class="br-plain-hd">🗣 한 줄로 <span class="br-badge br-b-pv">${isDemo ? '대표 종목 기준' : '내 종목 기준'} · 쉬운 말</span></div>
+      <div class="br-plain-hd">🗣 한 줄로 <span class="br-badge br-b-pv">${plainBadge} · 쉬운 말</span></div>
       <div class="br-plain-txt">${plainTxt}</div>
     </section>`;
 
@@ -1002,9 +1202,11 @@ function _brRenderNow() {
   const top3Html = top3.length ? top3.map((s, i) => {
     const cls = s._pct > 0 ? 'up' : s._pct < 0 ? 'down' : 'flat';
     const fl = _bf.flashTickers[s.ticker] ? ` br-flash-${_bf.flashTickers[s.ticker]}` : '';
+    const closedBadge = (!s._isLiveMarket && phase.closedLabel)
+      ? `<span class="br-badge br-b-muted">${_brEsc(phase.closedLabel)}</span>` : '';
     const badges = s._reasons.length
-      ? s._reasons.slice(0, 3).map(r => `<span class="br-badge ${r.cls}">${_brApplyGloss(_brEsc(r.label))}</span>`).join('')
-      : `<span class="br-badge br-b-muted">${s._role} 주요 변동</span>`;
+      ? closedBadge + s._reasons.slice(0, 3).map(r => `<span class="br-badge ${r.cls}">${_brApplyGloss(_brEsc(r.label))}</span>`).join('')
+      : closedBadge || `<span class="br-badge br-b-muted">${s._role} 주요 변동</span>`;
     return `
       <div class="br-top-item${fl}" onclick="_brOpenStock('${_brEsc(s.ticker)}')">
         <div class="br-top-hd">
@@ -1023,16 +1225,26 @@ function _brRenderNow() {
       </div>`;
   }).join('') : '<div class="br-empty">표시할 종목이 없습니다.</div>';
 
+  const top3Sub = isDemo
+    ? (phase.key === 'us_open' ? '미국 시총 상위 대표 종목' : '대표 종목 기준')
+    : (phase.key === 'us_open' ? '지금 열린 미국 종목 우선'
+      : phase.key === 'kr_open' ? '지금 열린 국내 종목 우선'
+      : '보유·모의·관심 자동 선별');
   const sec3Html = `
     <section class="br-card" id="br-sec-top3">
       <div class="br-sec-hd">
-        <div class="br-sec-t">⭐ 나에게 중요한 것 3 <span class="br-sec-sub">${isDemo ? '대표 종목 기준' : '보유·모의·관심 자동 선별'}</span></div>
+        <div class="br-sec-t">⭐ 나에게 중요한 것 3 <span class="br-sec-sub">${top3Sub}</span></div>
       </div>
       <div class="br-top-list">${top3Html}</div>
     </section>`;
 
-  // 4. 📋 내 종목 한눈에
-  const mySorted = [...analyzed].sort((a, b) => Math.abs(b._pct) - Math.abs(a._pct));
+  // 4. 📋 내 종목 한눈에 (장중엔 열린 시장 종목 우선)
+  const mySorted = [...analyzed].sort((a, b) => {
+    if (phase.activeMarket && a._isLiveMarket !== b._isLiveMarket) {
+      return a._isLiveMarket ? -1 : 1;
+    }
+    return Math.abs(b._pct) - Math.abs(a._pct);
+  });
   const limit = _bf.showAllMy ? mySorted.length : 6;
   const shownMy = mySorted.slice(0, limit);
   const myRowsHtml = shownMy.length ? shownMy.map(s => {
@@ -1058,10 +1270,13 @@ function _brRenderNow() {
     ? `<button type="button" class="br-more-btn" onclick="_brToggleShowAllMy()">${_bf.showAllMy ? '접기 ▴' : `나머지 ${mySorted.length - 6}개 더 보기 ▾`}</button>`
     : '';
 
+  const sec4Title = isDemo
+    ? (phase.key === 'us_open' ? '미국 대표 종목 한눈에' : '대표 종목 한눈에')
+    : '내 종목 한눈에';
   const sec4Html = `
     <section class="br-card" id="br-sec-mystocks">
       <div class="br-sec-hd">
-        <div class="br-sec-t">📋 ${isDemo ? '대표 종목 한눈에' : '내 종목 한눈에'} <span class="br-sec-sub">${mySorted.length}종목 · 누르면 상세 팝업</span></div>
+        <div class="br-sec-t">📋 ${sec4Title} <span class="br-sec-sub">${mySorted.length}종목 · 누르면 상세 팝업</span></div>
         <a class="br-link" onclick="switchView('${isDemo ? 'screener' : 'watchlist'}')">${isDemo ? '관심 추가 →' : '전체 보기 →'}</a>
       </div>
       <div class="br-my-list">${myRowsHtml}</div>
@@ -1171,12 +1386,13 @@ function _brRenderNow() {
       </div>
     </section>`;
 
-  // 7. 📰 시황 한 줄 (최신 일일 시황 헤드라인 + 전문 보기)
-  const latestRep = (_bf.reports || [])[0];
+  // 7. 📰 시황 한 줄 (최신 일일 시황 판 선택: 날짜 → 저녁 > 아침 → 생성시각)
+  const latestRep = _brPickLatestReport(_bf.reports);
+  const latestRepBadge = _brReportBadgeLabel(latestRep);
   const sec7Html = latestRep ? `
     <section class="br-rep-bar" id="br-sec-report">
       <div class="br-rep-main">
-        <span class="br-badge br-b-pv">📰 ${_brEsc(latestRep.title || '최신 시황')}</span>
+        <span class="br-badge br-b-pv">${_brEsc(latestRepBadge)}</span>
         <span class="br-rep-h">${_brApplyGloss(_brEsc(latestRep.headline || '최신 시황 리포트를 확인해 보세요.'))}</span>
       </div>
       <a class="br-link" onclick="openDailyReport('${_brEsc(latestRep.id)}')">전문 보기 →</a>
@@ -1262,8 +1478,9 @@ function _brToggleMoreAlerts() {
 }
 function _brDismissAlerts() {
   const lk = _brStockLookup();
-  const { items } = _brCollectStocks(lk);
-  const { alerts } = _brAnalyzeStocks(items, _brBuildEventMaps(lk), _brMarketPhase());
+  const phase = _brMarketPhase();
+  const { items } = _brCollectStocks(lk, phase);
+  const { alerts } = _brAnalyzeStocks(items, _brBuildEventMaps(lk), phase);
   alerts.forEach(a => _bf.dismissedAlerts.add(a.id));
   _brRenderNow();
 }
