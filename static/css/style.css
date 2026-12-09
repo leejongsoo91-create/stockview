@@ -4826,3 +4826,11 @@ body.br-no-gloss .br-gloss { border-bottom: 0; background: transparent; cursor: 
   #view-brief .eco-cat { display: none; }
   #view-brief .eco-cal-header { flex-wrap: wrap; gap: 4px 8px; }
 }
+
+/* 12-10 차트 밝은 회색 (사용자 확정) — 차트 탭 안에서만 캔버스 색 변수를 밝게. chart.js의 _CH와 같은 값 */
+#view-chart {
+  --chart-canvas: #eceef1; --chart-canvas-text: #1f2937; --chart-canvas-hot: #c2410c;
+  --chart-canvas-muted: #5b6470; --chart-canvas-line: #c5cad1; --chart-canvas-panel: #ffffff;
+  --chart-canvas-up: #e8202f; --chart-canvas-down: #1d62d8; --chart-canvas-accent: #1d62d8;
+}
+#view-chart .sigb, #view-chart .chart-vol-legend { background: rgba(255,255,255,0.72); }

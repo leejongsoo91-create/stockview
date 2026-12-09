@@ -3,6 +3,9 @@
    ═══════════════════════════════════════════════════════════════ */
 
 let _lwChart        = null;
+// 차트 색 (12-10 밝은 회색 — 사용자 확정). 차트 탭 안 모든 차트가 여기서 색을 가져간다
+const _CH = { bg: '#eceef1', fg: '#333a44', grid: '#d9dce1', border: '#c5cad1', cross: '#8a929c',
+  up: '#e8202f', dn: '#1d62d8', band: 'rgba(120,80,200,0.08)', volUp: 'rgba(232,32,47,0.30)', volDn: 'rgba(29,98,216,0.30)' };
 let _candleSeries   = null;
 let _volSeries      = null;
 let _currentTicker  = null;
@@ -43,7 +46,7 @@ function _saveChartView() {
 function _barAmt(d) { return ((d.high + d.low + d.close) / 3) * (d.volume || 0); }
 function _volBarVal(d) { return _volBarMode === 'amt' ? _barAmt(d) : (d.volume || 0); }
 function _volPoint(d) {
-  return { time: d.time, value: _volBarVal(d), color: d.close >= d.open ? cUp(.5) : cDn(.5) };
+  return { time: d.time, value: _volBarVal(d), color: d.close >= d.open ? _CH.volUp : _CH.volDn };
 }
 function _fmtAmt(v, isKr) {
   if (!v) return '—';
@@ -120,7 +123,7 @@ const _IND_DEFS = [
   { id: 'ma20',  tab: 'ma', name: '20일',  title: '20일 이동평균선',  period: 20,  color: '#22c55e',
     calc: '최근 20일(약 1개월) 종가 평균', what: '약 1개월 종가 평균. 단기 추세의 중심선.',
     how: '주가가 이 선 위에 있으면 최근 한 달 평균보다 비싸게 거래되는 중이에요. 선이 위로 휘면 오르는 흐름이에요.' },
-  { id: 'ma60',  tab: 'ma', name: '60일',  title: '60일 이동평균선',  period: 60,  color: '#d0d7de',
+  { id: 'ma60',  tab: 'ma', name: '60일',  title: '60일 이동평균선',  period: 60,  color: '#6b7280',
     calc: '최근 60일(약 3개월) 종가 평균', what: '약 3개월 종가 평균. 중기 추세·수급선으로 봐요.',
     how: '큰 흐름의 바닥이나 천장 역할을 자주 해요. 주가가 이 선 위에서 버티면 중기 흐름이 살아 있는 거예요.' },
   { id: 'ma112', tab: 'ma', name: '112일', title: '112일 이동평균선', period: 112, color: '#ec4899',
@@ -132,7 +135,7 @@ const _IND_DEFS = [
   { id: 'ma448', tab: 'ma', name: '448일', title: '448일 이동평균선', period: 448, color: '#06b6d4',
     calc: '최근 448일(약 2년) 종가 평균', what: '약 2년 평균. 장기 대세 추세를 판단하는 선.',
     how: '아주 천천히 움직여요. 주가가 이 선 아래에 오래 있으면 긴 하락 흐름 속에 있는 거예요.' },
-  { id: 'bb',    tab: 'band', name: '볼린저', title: '볼린저밴드', color: 'rgba(188,140,255,0.95)',
+  { id: 'bb',    tab: 'band', name: '볼린저', title: '볼린저밴드', color: 'rgba(130,80,210,0.85)',
     calc: '20일 평균 ± 표준편차×2', what: '주가의 통계적 범위. 위·아래 밴드를 벗어나면 과열 또는 과매도 신호.',
     how: '가격은 대부분 두 밴드 사이에서 움직여요. 위 밴드에 닿으면 많이 오른 것, 아래 밴드에 닿으면 많이 빠진 것으로 읽어요.' },
   { id: 'blue',  tab: 'band', name: '파란점선', title: '파란점선', color: '#2f81f7', dash: true,
@@ -149,7 +152,7 @@ const _IND_DEFS = [
   { id: 'macd',  tab: 'sub', name: 'MACD', title: 'MACD', color: '#58a6ff', color2: '#ffa64d',
     calc: 'EMA12 − EMA26, 신호선 EMA9', what: '추세의 방향과 강도를 보는 지표. 0선 위로 올라가면 상승 힘.',
     how: '파란 MACD선이 주황 신호선을 위로 넘으면 오르는 힘이 붙는 중이에요. 막대가 0선 위에서 커지면 그 힘이 세지는 거예요.' },
-  { id: 'sto',   tab: 'sub', name: '스토캐스틱', title: '스토캐스틱', color: '#c9d1d9', color2: '#ffa64d',
+  { id: 'sto',   tab: 'sub', name: '스토캐스틱', title: '스토캐스틱', color: '#4b5563', color2: '#ffa64d',
     calc: '%K 14일, %D 3일', what: '오늘 종가가 최근 14일 범위에서 어디쯤인지(0~100). 80 이상 과매수, 20 이하 과매도.',
     how: '선이 위쪽(80)에 붙으면 요즘 움직인 범위의 꼭대기, 아래쪽(20)에 붙으면 바닥 근처예요. 두 선이 엇갈릴 때를 눈여겨봐요.' },
   { id: 'volma', tab: 'vol', name: '거래량 MA', title: '거래량 이동평균', color: 'rgba(255,166,77,0.95)',
@@ -171,7 +174,7 @@ const _IND_DEFS = [
     calc: '112<224<448일선(장기 역배열) · 최근 20일 안에 거래량 2배↑ 양봉 · 종가가 파란점선/112·224일선 ±3% · 몸통 2% 이하 양봉',
     what: '"역배열 매집 공략" 표시. 오래 내려온(장기 역배열) 종목에서 매집 흔적이 있고, 주가가 파란점선·장기 이평 근처에서 작은 양봉을 만들면 캔들 아래 네모를 찍어요. 매집 거래량이 평균 3배 이상이면 초록, 아니면 노랑.',
     how: '오래 내려간 뒤 바닥에서 조용히 모으는 흔적이 보일 때 찍혀요. 네모가 여러 번 나오면 바닥을 다지는 중일 수 있어요. 화면 표시 전용 — 매수·매도 신호 계산에는 들어가지 않아요.' },
-  { id: 'ggr',   tab: 'pro', name: '공구리', title: '공구리 (단테공구리)', color: '#f5c518', defaultOn: false,
+  { id: 'ggr',   tab: 'pro', name: '공구리', title: '공구리 (단테공구리)', color: '#c99700', defaultOn: false,
     calc: '키움 수식 기준(P2=5): 5일 신고가가 나온 뒤 3봉 동안 그 고가를 못 넘으면 그 고가를 TOP으로 확정, 다음 확정까지 계단선으로 유지',
     what: '직전 반등 고점을 다시 돌파하며 만든 새 지지대. 바닥이 단단해졌다는 신호.',
     how: '한번 넘은 옛 고점이 이제 바닥이 돼요. 주가가 이 선 위에서 버티면 바닥이 단단한 거예요.' },
@@ -345,15 +348,15 @@ function _createMainSeries() {
     return _lwChart.addLineSeries({ color: '#58a6ff', lineWidth: 2, crosshairMarkerVisible: true });
   }
   if (_chartType === 'bar') {
-    return _lwChart.addBarSeries({ upColor: C_UP, downColor: C_DN, thinBars: false });
+    return _lwChart.addBarSeries({ upColor: _CH.up, downColor: _CH.dn, thinBars: false });
   }
   return _lwChart.addCandlestickSeries({
-    upColor:         C_UP,
-    downColor:       C_DN,
-    borderUpColor:   C_UP,
-    borderDownColor: C_DN,
-    wickUpColor:     C_UP,
-    wickDownColor:   C_DN,
+    upColor:         _CH.up,
+    downColor:       _CH.dn,
+    borderUpColor:   _CH.up,
+    borderDownColor: _CH.dn,
+    wickUpColor:     _CH.up,
+    wickDownColor:   _CH.dn,
   });
 }
 
@@ -403,10 +406,12 @@ function _applyScaleMode() {
 }
 
 // 처음 화면·전체보기: 첫 봉 ~ 마지막 봉 + 10칸 (fitContent는 파란점선 미래 25칸까지 넣어 빈 곳이 커짐)
-function _fitChart() {
+const _FIT_BARS = 120;
+function _fitChart(all) {
   const n = _lastOhlcv.length;
   if (!n) { _lwChart.timeScale().fitContent(); return; }
-  _lwChart.timeScale().setVisibleLogicalRange({ from: 0, to: n - 1 + _RIGHT_PAD_BARS });
+  // 12-10: 처음엔 최근 120봉만 — 1년 치를 다 넣으면 캔들이 2~3px로 작아짐(사용자 「캔들 잘 보이게」)
+  _lwChart.timeScale().setVisibleLogicalRange({ from: all ? 0 : Math.max(0, n - _FIT_BARS), to: n - 1 + _RIGHT_PAD_BARS });
 }
 
 function _createLWChart() {
@@ -418,25 +423,25 @@ function _createLWChart() {
     width:  W,
     height: H,
     layout: {
-      background: { type: 'solid', color: '#161b22' },
-      textColor:  '#8b949e',
+      background: { type: 'solid', color: _CH.bg },
+      textColor:  _CH.fg,
       fontSize:   12,
     },
     grid: {
-      vertLines: { color: '#1e2530' },
-      horzLines: { color: '#1e2530' },
+      vertLines: { color: _CH.grid },
+      horzLines: { color: _CH.grid },
     },
     crosshair: {
       mode: LightweightCharts.CrosshairMode.Normal,
-      vertLine: { color: '#484f58', width: 1, style: 0 },
-      horzLine: { color: '#484f58', width: 1, style: 0 },
+      vertLine: { color: _CH.cross, width: 1, style: 0 },
+      horzLine: { color: _CH.cross, width: 1, style: 0 },
     },
     rightPriceScale: {
-      borderColor: '#30363d',
+      borderColor: _CH.border,
       scaleMargins: { top: 0.08, bottom: 0.22 },
     },
     timeScale: {
-      borderColor: '#30363d',
+      borderColor: _CH.border,
       timeVisible: true,
       fixLeftEdge: true,
       rightOffset: _RIGHT_PAD_BARS, // 마지막 봉 오른쪽 여백(HTS처럼) — 11-16 40→10칸(빈 공간이 너무 많았음). fixRightEdge와 같이 쓰면 여백이 무시되므로 fixRightEdge는 뺌
@@ -463,12 +468,12 @@ function _createLWChart() {
 
   // BB 밴드 fill/mask — volSeries 보다 먼저 생성해야 볼륨 바가 마스크 위에 렌더됨
   _indSeries.bbFill = _lwChart.addAreaSeries({
-    topColor: 'rgba(188,140,255,0.22)', bottomColor: 'rgba(188,140,255,0.22)',
+    topColor: _CH.band, bottomColor: _CH.band,
     lineColor: 'rgba(0,0,0,0)', lineWidth: 0,
     priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
   });
   _indSeries.bbMask = _lwChart.addAreaSeries({
-    topColor: '#161b22', bottomColor: '#161b22',
+    topColor: _CH.bg, bottomColor: _CH.bg,
     lineColor: 'rgba(0,0,0,0)', lineWidth: 0,
     priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
   });
@@ -607,7 +612,7 @@ function _bindChartZoomEvents() {
     const now = Date.now();
     const near = _lastTapX != null && Math.hypot(endX - _lastTapX, endY - _lastTapY) < 25;
     if (near && (now - _lastTapTime) < 350) {   // 두 번 톡톡 = 전체보기
-      _fitChart();
+      _fitChart(true);
       _prevVisibleRange = null;
       _syncFocusBtn();
       _lastTapTime = 0; _lastTapX = null; _lastTapY = null;
@@ -735,7 +740,7 @@ function _bindChartZoomEvents() {
       _syncFocusBtn();
     } else {
       // 오른쪽 → 왼쪽: 전체보기로 복귀
-      _fitChart();
+      _fitChart(true);
       _prevVisibleRange = null;
       _syncFocusBtn();
     }
@@ -2936,17 +2941,17 @@ function _mcCreate(i) {
   const box = el.querySelector('.mc-box');
   const chart = LightweightCharts.createChart(box, {
     width: box.clientWidth || 400, height: 240,
-    layout: { background: { type: 'solid', color: '#161b22' }, textColor: '#8b949e', fontSize: 11 },
-    grid: { vertLines: { color: '#1e2530' }, horzLines: { color: '#1e2530' } },
+    layout: { background: { type: 'solid', color: _CH.bg }, textColor: _CH.fg, fontSize: 11 },
+    grid: { vertLines: { color: _CH.grid }, horzLines: { color: _CH.grid } },
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-    rightPriceScale: { borderColor: '#30363d', scaleMargins: { top: 0.08, bottom: 0.06 } },
-    timeScale: { borderColor: '#30363d', timeVisible: true, rightOffset: 5 },
+    rightPriceScale: { borderColor: _CH.border, scaleMargins: { top: 0.08, bottom: 0.06 } },
+    timeScale: { borderColor: _CH.border, timeVisible: true, rightOffset: 5 },
     handleScale: { axisPressedMouseMove: false },
   });
   const bg = chart.addHistogramSeries({ priceScaleId: 'sigbg', priceLineVisible: false, lastValueVisible: false,
     autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 1 } }) });
   chart.priceScale('sigbg').applyOptions({ scaleMargins: { top: 0, bottom: 0 }, visible: false });
-  const candle = chart.addCandlestickSeries({ upColor: C_UP, downColor: C_DN, borderUpColor: C_UP, borderDownColor: C_DN, wickUpColor: C_UP, wickDownColor: C_DN });
+  const candle = chart.addCandlestickSeries({ upColor: _CH.up, downColor: _CH.dn, borderUpColor: _CH.up, borderDownColor: _CH.dn, wickUpColor: _CH.up, wickDownColor: _CH.dn });
   const st = chart.addLineSeries({ lineWidth: 2, lineType: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null });
   const tip = document.createElement('div');
   tip.className = 'sigtip'; tip.hidden = true;
@@ -3149,7 +3154,7 @@ function _bindSidebarTabs() {
 
 // 휴대폰(폭 600 이하): 보조 창을 낮추고 가격 차트는 화면 높이의 45% 이상 (12-03 — 점수 상자·버튼에 가려 캔들이 안 보였음)
 function _isPhone() { return window.innerWidth <= 600; }
-function _panelH() { return _isPhone() ? 80 : 105; }
+function _panelH() { return _isPhone() ? 80 : 95; }
 // 화면 아래를 덮는 막대(휴대폰 탭 막대·모의투자 매수/매도 막대) 높이
 function _bottomCover() {
   let top = window.innerHeight;
@@ -3203,7 +3208,7 @@ function _resizeChartPanels() {
   const TOTAL_H = Math.max(window.innerHeight - topY - 24 - _bottomCover(), 300);
   const kf      = document.getElementById('kr-flow');                     // 📊 수급 창이 보이면 그만큼 메인 차트를 줄여 한 화면에 (11-28)
   const kfH     = kf && !kf.hidden ? kf.offsetHeight + PANEL_GAP : 0;
-  const mainH   = Math.max(TOTAL_H - count * (PANEL_H + PANEL_GAP) - kfH, _isPhone() ? Math.round(window.innerHeight * 0.45) : 200);
+  const mainH   = Math.max(TOTAL_H - count * (PANEL_H + PANEL_GAP) - kfH, _isPhone() ? Math.round(window.innerHeight * 0.45) : Math.max(340, Math.round(window.innerHeight * 0.42)));   // 12-10 PC 최소 200→340(캔들 잘 보이게)
   const w       = el.clientWidth || 900;
   if (_lwChart) _lwChart.resize(w, mainH);
 }
@@ -3228,11 +3233,11 @@ function _createRSIChart() {
   _rsiChart = LightweightCharts.createChart(container, {
     width:  container.clientWidth || 900,
     height: _panelH(),
-    layout: { background: { type: 'solid', color: '#161b22' }, textColor: '#8b949e', fontSize: 11 },
-    grid:   { vertLines: { color: '#1e2530' }, horzLines: { color: '#1e2530' } },
+    layout: { background: { type: 'solid', color: _CH.bg }, textColor: _CH.fg, fontSize: 11 },
+    grid:   { vertLines: { color: _CH.grid }, horzLines: { color: _CH.grid } },
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-    rightPriceScale: { borderColor: '#30363d', scaleMargins: { top: 0.05, bottom: 0.05 } },
-    timeScale: { borderColor: '#30363d', timeVisible: false, fixLeftEdge: true }, // fixRightEdge 빼서 메인차트 rightOffset 여백과 정렬 맞춤
+    rightPriceScale: { borderColor: _CH.border, scaleMargins: { top: 0.05, bottom: 0.05 } },
+    timeScale: { borderColor: _CH.border, timeVisible: false, fixLeftEdge: true }, // fixRightEdge 빼서 메인차트 rightOffset 여백과 정렬 맞춤
     handleScroll: false,
     handleScale: false,
   });
@@ -3248,11 +3253,11 @@ function _createMACDChart() {
   _macdChart = LightweightCharts.createChart(container, {
     width:  container.clientWidth || 900,
     height: _panelH(),
-    layout: { background: { type: 'solid', color: '#161b22' }, textColor: '#8b949e', fontSize: 11 },
-    grid:   { vertLines: { color: '#1e2530' }, horzLines: { color: '#1e2530' } },
+    layout: { background: { type: 'solid', color: _CH.bg }, textColor: _CH.fg, fontSize: 11 },
+    grid:   { vertLines: { color: _CH.grid }, horzLines: { color: _CH.grid } },
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-    rightPriceScale: { borderColor: '#30363d', scaleMargins: { top: 0.15, bottom: 0.15 } },
-    timeScale: { borderColor: '#30363d', timeVisible: false, fixLeftEdge: true }, // fixRightEdge 빼서 메인차트 rightOffset 여백과 정렬 맞춤
+    rightPriceScale: { borderColor: _CH.border, scaleMargins: { top: 0.15, bottom: 0.15 } },
+    timeScale: { borderColor: _CH.border, timeVisible: false, fixLeftEdge: true }, // fixRightEdge 빼서 메인차트 rightOffset 여백과 정렬 맞춤
     handleScroll: false,
     handleScale: false,
   });
@@ -3274,16 +3279,16 @@ function _createSTOChart() {
   _stoChart = LightweightCharts.createChart(container, {
     width:  container.clientWidth || 900,
     height: _panelH(),
-    layout: { background: { type: 'solid', color: '#161b22' }, textColor: '#8b949e', fontSize: 11 },
-    grid:   { vertLines: { color: '#1e2530' }, horzLines: { color: '#1e2530' } },
+    layout: { background: { type: 'solid', color: _CH.bg }, textColor: _CH.fg, fontSize: 11 },
+    grid:   { vertLines: { color: _CH.grid }, horzLines: { color: _CH.grid } },
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-    rightPriceScale: { borderColor: '#30363d', scaleMargins: { top: 0.05, bottom: 0.05 } },
-    timeScale: { borderColor: '#30363d', timeVisible: false, fixLeftEdge: true }, // fixRightEdge 빼서 메인차트 rightOffset 여백과 정렬 맞춤
+    rightPriceScale: { borderColor: _CH.border, scaleMargins: { top: 0.05, bottom: 0.05 } },
+    timeScale: { borderColor: _CH.border, timeVisible: false, fixLeftEdge: true }, // fixRightEdge 빼서 메인차트 rightOffset 여백과 정렬 맞춤
     handleScroll: false,
     handleScale: false,
   });
   const fixedScale = () => ({ priceRange: { minValue: 0, maxValue: 100 } });
-  _stoK  = _stoChart.addLineSeries({ color: '#c9d1d9', lineWidth: 1.5, priceLineVisible: false, lastValueVisible: true,  autoscaleInfoProvider: fixedScale });
+  _stoK  = _stoChart.addLineSeries({ color: '#4b5563', lineWidth: 1.5, priceLineVisible: false, lastValueVisible: true,  autoscaleInfoProvider: fixedScale });
   _stoD  = _stoChart.addLineSeries({ color: '#ffa64d', lineWidth: 1.5, priceLineVisible: false, lastValueVisible: true,  autoscaleInfoProvider: fixedScale });
   _stoOb = _stoChart.addLineSeries({ color: cDn(0.5),  lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: fixedScale });
   _stoOs = _stoChart.addLineSeries({ color: cUp(0.5),  lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: fixedScale });
