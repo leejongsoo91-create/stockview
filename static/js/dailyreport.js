@@ -182,6 +182,21 @@ function _drRender() {
       const indO = krF.individual || {}, indKp = indO.kospi, indKd = indO.kosdaq;
       const crO = krF.credit || null;
       const progL = krF.program || [];
+      const slb = krF.lending || null;
+      const slbChg = (slb && slb.chg_top5) || [], slbBal = (slb && slb.bal_top5) || [];
+      const fmtBal = v => v == null ? '—' : `${Math.round(Number(v)).toLocaleString('en-US')}억`;
+      const fmtPct1 = v => v == null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(Number(v)).toFixed(1)}%`;
+      const slbCard = (slb && (slbChg.length || slbBal.length)) ? `
+        <div class="dr-fl-card" style="margin-top:12px">
+          <h4 class="dr-fl-ch" style="flex-wrap:wrap">대차잔고(공매도 대기 물량) <small>${_drE(fmtYmd(slb.date))} · T+1</small></h4>
+          <p class="dr-fl-note" style="margin:0 0 8px">대차 = 빌려 간 주식. 잔고가 늘면 공매도가 늘 수 있으나 헤지·차익거래 목적도 있어 주가 하락으로 단정할 수 없음.</p>
+          ${flR.kr && flR.kr.lending_note ? `<p class="dr-fl-note" style="margin:0 0 8px;color:var(--text)">${_drNum(_drE(_drClean(flR.kr.lending_note)))}</p>` : ''}
+          <div class="dr-fl-sub-grid" style="margin-top:6px">
+            ${slbChg.length ? `<div class="dr-fl-col"><div class="dr-fl-side" style="margin-top:0">전일비 주수 증가율 상위 5 (${_drE(fmtYmd(slb.prev_date))}→${_drE(fmtYmd(slb.date))})</div><table class="dr-fl-prog"><thead><tr><th style="width:38%">종목</th><th style="width:20%">증가율</th><th style="width:22%">잔고</th><th style="width:20%">증감</th></tr></thead><tbody>${slbChg.map(x => `<tr><th title="${_drE(x.name)} (${_drE(x.code)})">${_drE(x.name)}</th><td class="${clsV(x.chg_pct)} tot">+${Number(x.chg_pct).toFixed(2)}%</td><td>${_drE(fmtBal(x.bal_eok))}</td><td class="${clsV(x.diff_bal_eok)}">${_drE(fmtEok(x.diff_bal_eok))}</td></tr>`).join('')}</tbody></table></div>` : ''}
+            ${slbBal.length ? `<div class="dr-fl-col"><div class="dr-fl-side" style="margin-top:0">대차잔고 금액 상위 5 (${_drE(fmtYmd(slb.date))})</div><table class="dr-fl-prog"><thead><tr><th style="width:36%">종목</th><th style="width:26%">잔고</th><th style="width:17%">주수비</th><th style="width:21%">증감</th></tr></thead><tbody>${slbBal.map(x => `<tr><th title="${_drE(x.name)} (${_drE(x.code)})">${_drE(x.name)}</th><td class="tot">${_drE(fmtBal(x.bal_eok))}</td><td class="${clsV(x.chg_pct)}">${_drE(fmtPct1(x.chg_pct))}</td><td class="${clsV(x.diff_bal_eok)}">${_drE(fmtEok(x.diff_bal_eok))}</td></tr>`).join('')}</tbody></table></div>` : ''}
+          </div>
+          <p class="dr-fl-note">기준: ${_drE(slb.chg_filter || '시총 1조 원 이상 보통주')} · 출처: 금융위 주식대차정보(T+1)</p>
+        </div>` : '';
       const fCmp = (krF.foreign || {}).krx_compare || {}, iCmp = (krF.institution || {}).krx_compare || {};
       const bothOk = fCmp.all_in_both && iCmp.all_in_both;
       const etfs = usF.etf_flows || [];
@@ -219,6 +234,7 @@ function _drRender() {
           </div>
           ${progL.length ? `<div class="dr-fl-card"><h4 class="dr-fl-ch">프로그램 매매 <small>확정 · 억 원</small></h4><table class="dr-fl-prog"><thead><tr><th>구분</th><th>차익</th><th>비차익</th><th>전체</th></tr></thead><tbody>${progL.map(p => `<tr><th>${_drE(p.exchange)} ${p.market === 'KOSPI' ? '코스피' : '코스닥'}</th><td class="${clsV(p.arb_eok)}">${_drE(fmtEok(p.arb_eok))}</td><td class="${clsV(p.non_arb_eok)}">${_drE(fmtEok(p.non_arb_eok))}</td><td class="tot ${clsV(p.total_eok)}">${_drE(fmtEok(p.total_eok))}</td></tr>`).join('')}</tbody></table></div>` : ''}
         </div>
+        ${slbCard}
         ${(fCmp.krx_max_edge != null && iCmp.krx_max_edge != null) ? `<p class="dr-fl-foot">목록에 없는 쪽 값의 최대 오차: 외국인 NXT ±${fCmp.nxt_max_edge}억·KRX ±${fCmp.krx_max_edge}억, 기관 NXT ±${iCmp.nxt_max_edge}억·KRX ±${iCmp.krx_max_edge}억 (각 목록 50위 금액)${bothOk ? ' — 위 12종목은 모두 두 거래소 목록 안에 있어 오차 0' : ''}</p>` : ''}
         ${fl.us ? `<div class="dr-fl-us">
           <h4 class="dr-fl-ush">🇺🇸 미국 수급 대용 <small class="dr-h-sub">직전 미국장(${_drE(usF.basis_day || '')}) · 공매도 잔고는 2주 단위</small></h4>
