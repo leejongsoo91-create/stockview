@@ -4834,3 +4834,169 @@ body.br-no-gloss .br-gloss { border-bottom: 0; background: transparent; cursor: 
   --chart-canvas-up: #e8202f; --chart-canvas-down: #1d62d8; --chart-canvas-accent: #1d62d8;
 }
 #view-chart .sigb, #view-chart .chart-vol-legend { background: rgba(255,255,255,0.72); }
+
+/* 12-10 Gemini 반도체·나스닥100 칸 */
+.br-semi-card { border-color: color-mix(in srgb, var(--pv) 35%, var(--border)); }
+.br-semi-hd { display: flex; flex-direction: column; gap: 9px; }
+.br-semi-hd-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.br-semi-fold-btn {
+  display: none; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 6px;
+  background: var(--bg); border: 1px solid var(--border); color: var(--muted);
+  font-size: 11.8px; font-weight: 700; cursor: pointer; white-space: nowrap;
+}
+.br-semi-fold-btn:hover { border-color: var(--pv); color: var(--pv-ink); }
+.br-semi-idx-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.br-semi-idx {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 8px 11px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border);
+  cursor: pointer; min-width: 0; transition: border-color .15s;
+}
+.br-semi-idx:hover { border-color: var(--pv); }
+.br-semi-idx-nm { font-size: 12px; font-weight: 700; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.br-semi-idx-v { font-size: 15.5px; font-weight: 800; color: var(--text); font-variant-numeric: tabular-nums; margin-left: auto; white-space: nowrap; }
+.br-semi-idx-p { font-size: 13px; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.br-semi-idx-p.up { color: var(--up); } .br-semi-idx-p.down { color: var(--down); } .br-semi-idx-p.flat { color: var(--muted); }
+
+.br-semi-body { margin-top: 10px; display: flex; flex-direction: column; gap: 10px; }
+.br-semi-card.collapsed .br-semi-body { display: none; }
+
+.br-semi-plain {
+  padding: 8px 11px; border-radius: 8px;
+  background: var(--pv-bg2); border: 1px solid var(--pv-line); border-left: 3px solid var(--pv);
+  font-size: 13px; font-weight: 600; color: var(--text); line-height: 1.5; word-break: keep-all;
+}
+.br-semi-plain b.up { color: var(--up); } .br-semi-plain b.down { color: var(--down); }
+
+.br-semi-sub-hd {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  font-size: 12.6px; font-weight: 800; color: var(--text); margin-top: 2px;
+}
+.br-semi-chips { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
+.br-semi-chip {
+  padding: 7px 9px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border);
+  cursor: pointer; min-width: 0; display: flex; flex-direction: column; gap: 4px; transition: border-color .15s;
+}
+.br-semi-chip:hover { border-color: var(--pv); }
+.br-semi-chip.hot { border-color: color-mix(in srgb, var(--gold) 55%, var(--border)); background: color-mix(in srgb, var(--gold) 7%, var(--bg)); }
+.br-semi-chip-top { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; min-width: 0; }
+.br-semi-chip-nm { font-size: 12.2px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.br-semi-chip-tk { font-size: 10.5px; color: var(--muted); font-weight: 600; flex-shrink: 0; }
+.br-semi-chip-bot { display: flex; align-items: center; justify-content: space-between; gap: 4px; font-variant-numeric: tabular-nums; }
+.br-semi-chip-pct { font-size: 12.8px; font-weight: 800; white-space: nowrap; }
+.br-semi-chip-pct.up { color: var(--up); } .br-semi-chip-pct.down { color: var(--down); } .br-semi-chip-pct.flat { color: var(--muted); }
+.br-semi-vol {
+  font-size: 10.5px; font-weight: 700; padding: 1px 5px; border-radius: 4px;
+  background: var(--bg-input); color: var(--muted); white-space: nowrap; flex-shrink: 0; font-variant-numeric: tabular-nums;
+}
+.br-semi-vol.hot { background: color-mix(in srgb, var(--gold) 22%, transparent); color: var(--gold); }
+
+.br-semi-ndx-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.br-semi-ndx-col { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; min-width: 0; }
+.br-semi-col-hd { font-size: 11.8px; font-weight: 800; margin-bottom: 5px; }
+.br-semi-col-hd.up { color: var(--up); } .br-semi-col-hd.down { color: var(--down); }
+.br-semi-mv-item { border-top: 1px solid var(--border); padding: 4px 0; min-width: 0; }
+.br-semi-mv-item:first-of-type { border-top: 0; padding-top: 0; }
+.br-semi-mv-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 4px 4px; cursor: pointer; border-radius: 5px; min-width: 0;
+}
+.br-semi-mv-row:hover { background: var(--bg-input); }
+.br-semi-mv-l { display: flex; align-items: baseline; gap: 5px; min-width: 0; flex: 1; overflow: hidden; }
+.br-semi-mv-nm { font-size: 12.6px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.br-semi-mv-tk { font-size: 10.8px; color: var(--muted); flex-shrink: 0; }
+.br-semi-mv-r { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.br-semi-mv-pct { font-size: 12.6px; font-weight: 800; min-width: 54px; text-align: right; white-space: nowrap; }
+.br-semi-mv-pct.up { color: var(--up); } .br-semi-mv-pct.down { color: var(--down); } .br-semi-mv-pct.flat { color: var(--muted); }
+
+.br-semi-kr-bar {
+  display: flex; flex-direction: column; gap: 7px;
+  padding-top: 9px; border-top: 1px dashed var(--border); min-width: 0;
+}
+.br-semi-kr-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.br-semi-kr-lbl { font-size: 11.8px; font-weight: 800; color: var(--muted); white-space: nowrap; }
+.br-semi-kr-list { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; flex: 1; }
+.br-semi-kr-chip {
+  display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 7px;
+  background: var(--bg); border: 1px solid var(--border); color: var(--text);
+  font-size: 12px; font-weight: 700; cursor: pointer; font-variant-numeric: tabular-nums; max-width: 100%;
+}
+.br-semi-kr-chip:hover { border-color: var(--pv); }
+.br-semi-kr-chip b.up { color: var(--up); } .br-semi-kr-chip b.down { color: var(--down); } .br-semi-kr-chip b.flat { color: var(--muted); }
+
+/* 12-10 Gemini 반도체·나스닥100 등락 원인 기사 */
+.br-semi-headlines:empty, .br-semi-mv-news:empty, .br-semi-extra-news:empty, .br-semi-kr-news:empty { display: none; }
+.br-semi-headlines {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); min-width: 0;
+}
+.br-semi-hl-hd {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
+  font-size: 12px; font-weight: 800; color: var(--text);
+}
+.br-semi-hl-list { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.br-semi-hl-row {
+  display: flex; align-items: baseline; gap: 7px; padding: 4px 6px; border-radius: 6px;
+  text-decoration: none; color: var(--text); font-size: 12.2px; line-height: 1.4;
+  transition: background .12s; min-width: 0; max-width: 100%; box-sizing: border-box;
+}
+.br-semi-hl-row:hover { background: var(--bg-input); }
+.br-semi-hl-tk {
+  font-size: 11px; font-weight: 800; padding: 1px 6px; border-radius: 4px;
+  background: var(--bg-input); white-space: nowrap; flex-shrink: 0; font-variant-numeric: tabular-nums;
+}
+.br-semi-hl-tk.up { color: var(--up); background: color-mix(in srgb, var(--up) 12%, transparent); }
+.br-semi-hl-tk.down { color: var(--down); background: color-mix(in srgb, var(--down) 12%, transparent); }
+.br-semi-hl-tk.flat { color: var(--muted); }
+.br-semi-hl-t {
+  flex: 1; min-width: 0; font-weight: 600; color: var(--text);
+  word-break: break-word; overflow-wrap: anywhere;
+}
+.br-semi-hl-row:hover .br-semi-hl-t { text-decoration: underline; }
+.br-semi-hl-meta { font-size: 10.8px; color: var(--muted); white-space: nowrap; flex-shrink: 0; }
+
+.br-semi-mv-news {
+  display: flex; flex-direction: column; gap: 3px;
+  margin: 2px 0 3px 4px; padding-left: 8px; border-left: 2px solid var(--border); min-width: 0;
+}
+.br-semi-news-link {
+  display: flex; flex-direction: column; gap: 1px; padding: 3px 5px; border-radius: 5px;
+  text-decoration: none; color: var(--text); min-width: 0; max-width: 100%; box-sizing: border-box;
+  transition: background .12s;
+}
+.br-semi-news-link:hover { background: var(--bg-input); }
+.br-semi-news-t {
+  font-size: 11.6px; font-weight: 600; color: var(--text); line-height: 1.38;
+  word-break: break-word; overflow-wrap: anywhere;
+}
+.br-semi-news-link:hover .br-semi-news-t { text-decoration: underline; color: var(--pv-ink); }
+.br-semi-news-m { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.br-semi-extra-news { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.br-semi-extra-item {
+  padding: 6px 9px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); min-width: 0;
+}
+.br-semi-extra-hd { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; flex-wrap: wrap; }
+
+.br-semi-kr-news { min-width: 0; }
+.br-semi-kr-news-row { background: var(--bg); border: 1px solid var(--border); padding: 6px 8px; }
+
+@media (max-width: 960px) {
+  .br-semi-chips { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .br-semi-fold-btn { display: inline-flex; }
+  .br-semi-idx-row { gap: 6px; }
+  .br-semi-idx { padding: 7px 8px; gap: 3px 6px; flex-direction: column; align-items: flex-start; }
+  .br-semi-idx-v { margin-left: 0; font-size: 14px; }
+  .br-semi-idx-p { font-size: 12px; }
+  .br-semi-plain { font-size: 12.4px; padding: 7px 9px; }
+  .br-semi-chips { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .br-semi-chip { padding: 6px 8px; }
+  .br-semi-ndx-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .br-semi-kr-chip { font-size: 11.5px; padding: 4px 7px; }
+  .br-semi-headlines { padding: 7px 8px; }
+  .br-semi-hl-row { flex-wrap: wrap; gap: 3px 6px; padding: 5px 4px; font-size: 11.8px; }
+  .br-semi-hl-t { flex-basis: 100%; order: 2; }
+  .br-semi-hl-meta { order: 1; margin-left: auto; font-size: 10.4px; }
+  .br-semi-news-t { font-size: 11.4px; }
+}

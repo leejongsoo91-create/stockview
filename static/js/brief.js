@@ -163,6 +163,13 @@ const _bf = {
   indices: [],
   usStocks: [],
   krStocks: [],
+  nasdaq100: [],
+  semiCollapsed: false,
+  semiNewsCache: new Map(),    // key ('us:MU' | 'kr:000660') -> { ts, items, failed }
+  semiNewsInflight: new Set(),
+  semiNewsTargets: { us: [], kr: [] },
+  semiNewsActive: 0,
+  semiNewsQueue: [],
   paper: null,
   dart: [],
   krDisc: [],
@@ -181,6 +188,8 @@ const _bf = {
 
 const _BR_FALLBACK_KR = ['005930.KS', '000660.KS', '373220.KS', '005380.KS'];
 const _BR_FALLBACK_US = ['NVDA', 'AAPL', 'TSLA', 'MSFT'];
+const _BR_SOX_TICKERS = ['NVDA', 'AVGO', 'AMD', 'TSM', 'MU', 'ASML', 'QCOM', 'INTC', 'AMAT', 'LRCX', 'KLAC', 'MRVL', 'ARM', 'TXN', 'ADI'];
+const _BR_KR_SEMI_TICKERS = ['000660.KS', '005930.KS', '042700.KS', '058470.KQ'];
 const _BR_NEG_KW = /(거래정지|관리종목|상장폐지|불성실공시|횡령|배임|유상증자|전환사채|단기과열|투자경고|투자위험|감사의견거절|회생절차|파산)/;
 const _BR_SUB_KW = /(종속회사|자회사)/;
 const _BR_RELEASE_KW = /(거래정지해제|지정해제|거래정지및정지해제|매매거래정지해제)/;
@@ -351,6 +360,9 @@ function _brSwitchSubtab(sub) {
   const scnP = document.getElementById('br-scanner-panel');
   if (nowP) nowP.style.display = sub === 'overview' ? '' : 'none';
   if (scnP) scnP.style.display = sub === 'signals' ? '' : 'none';
+  if (sub === 'overview' && _bf.semiNewsTargets) {
+    _brScheduleSemiNews(_bf.semiNewsTargets);
+  }
   if (sub === 'signals' && !_bf.scannerLoaded) {
     _bf.scannerLoaded = true;
     _brLoadScannerTab();
@@ -406,14 +418,16 @@ async function _brLoadAll(first) {
 }
 
 async function _brLoadFast() {
-  const [indices, us, kr] = await Promise.all([
+  const [indices, us, kr, members] = await Promise.all([
     api('/api/indices').catch(() => _bf.indices),
     (window._scStocks && window._scStocks.length >= 200 ? Promise.resolve(window._scStocks) : api('/api/stocks').catch(() => _bf.usStocks)),
     (window._krStocks && window._krStocks.length ? Promise.resolve(window._krStocks) : api('/api/kr-stocks').catch(() => _bf.krStocks)),
+    (_bf.nasdaq100 && _bf.nasdaq100.length ? Promise.resolve(null) : api('/api/index-members').catch(() => null)),
   ]);
   if (Array.isArray(indices) && indices.length) _brUpdateIndices(indices);
   if (Array.isArray(us) && us.length) { _bf.usStocks = us; if (!window._scStocks || !window._scStocks.length) window._scStocks = us; }
   if (Array.isArray(kr) && kr.length) { _bf.krStocks = kr; if (!window._krStocks || !window._krStocks.length) window._krStocks = kr; }
+  if (members && Array.isArray(members.nasdaq100) && members.nasdaq100.length) _bf.nasdaq100 = members.nasdaq100;
   _bf.lastUpdateAt = Date.now();
   _brRenderNow();
 }
@@ -753,6 +767,19 @@ function _brBuildEventMaps(lk) {
   return { dartByTk, krDiscByTk, digestByTk, flowByTk, condByTk, techByTk, allCondHits };
 }
 
+// 종목 평소 일평균 변동폭(%) — 추후 task-32 ATR로 교체 시 이 함수 1곳만 바꾸면 브리핑 전체에 반영
+function _brCalcEstVol(s) {
+  const rangePct = (s && s.week52_high && s.week52_low && s.price > 0)
+    ? ((s.week52_high - s.week52_low) / s.price) * 100 : 35;
+  return Math.max(1.2, Math.min(6.0, rangePct / 14));
+}
+
+function _brCalcRelMove(s) {
+  const absPct = Math.abs(Number((s && s.change_pct) || 0));
+  const estVol = _brCalcEstVol(s);
+  return { estVol, relMove: estVol > 0 ? absPct / estVol : 0 };
+}
+
 function _brAnalyzeStocks(items, ev, phase) {
   const alerts = [];
   const analyzed = items.map(s => {
@@ -763,11 +790,8 @@ function _brAnalyzeStocks(items, ev, phase) {
     const isLiveMarket = phase.activeMarket ? (phase.activeMarket === market) : true;
     const isPrimaryMarket = phase.primaryMarket === 'all' || phase.primaryMarket === market;
 
-    // 평소 일평균 변동 근사치 (52주 고저폭 기반, ATR 대용)
-    const rangePct = (s.week52_high && s.week52_low && s.price > 0)
-      ? ((s.week52_high - s.week52_low) / s.price) * 100 : 35;
-    const estVol = Math.max(1.2, Math.min(6.0, rangePct / 14));
-    const relMove = absPct / estVol;
+    // 평소 일평균 변동 근사치 (공통 헬퍼 재사용)
+    const { estVol, relMove } = _brCalcRelMove(s);
 
     let score = 0;
     const reasons = [];   // { label, cls, plain }
@@ -1077,6 +1101,704 @@ function _brBuildPlainSentence(analyzed, isDemo, phase, alerts) {
   }
 
   return mainHtml + subHtml;
+}
+
+// ── 🇺🇸 반도체·나스닥100 고정 칸 & 등락 원인 기사 헬퍼 (12-10) ────────────────
+const _BR_SEMI_NEWS_TTL = 15 * 60 * 1000;      // 종목별 15분 메모리 캐시
+const _BR_SEMI_NEWS_FAIL_TTL = 2 * 60 * 1000;  // 실패 시 2분간 조용히 재시도 보류
+const _BR_SEMI_NEWS_CONC = 3;                  // 동시 요청 최대 3개
+
+const _BR_KR_SEMI_ALIASES = {
+  '000660': ['SK하이닉스', '하이닉스', '하닉', '삼전닉스'],
+  '005930': ['삼성전자', '삼전', '삼전닉스', '삼성'],
+  '042700': ['한미반도체'],
+  '058470': ['리노공업'],
+};
+const _BR_US_EXTRA_ALIASES = {
+  MSTR: ['Strategy', 'MicroStrategy'],
+  GOOG: ['Alphabet', 'Google'],
+  GOOGL: ['Alphabet', 'Google'],
+  META: ['Meta'],
+  NVDA: ['Nvidia'],
+  AMD: ['AMD', 'Advanced Micro Devices'],
+  AVGO: ['Broadcom'],
+  MU: ['Micron'],
+  SNPS: ['Synopsys'],
+  TSM: ['TSMC', 'Taiwan Semiconductor'],
+  TMUS: ['T-Mobile'],
+  MSFT: ['Microsoft'],
+  ADBE: ['Adobe'],
+  QCOM: ['Qualcomm'],
+  INTC: ['Intel'],
+  AMAT: ['Applied Materials'],
+  LRCX: ['Lam Research'],
+  KLAC: ['KLA'],
+  MRVL: ['Marvell'],
+  TXN: ['Texas Instruments'],
+  ADI: ['Analog Devices'],
+};
+
+// 개인 재테크·세금·시장조사 스팸·비관련 기사 제외 규칙
+const _BR_NEWS_EXCLUDE_RE = new RegExp([
+  // 영문 개인 재테크·은퇴·세금·클릭베이트
+  '\\b(?:retired\\s+couple|retirees?|retirement|social\\s+security|401\\(?k\\)?|roth\\s+ira|medicare|estate\\s+plan|tax\\s+bracket|federal\\s+tax|capital\\s+gains\\s+tax|owe\\s+\\$0|zero\\s+tax|\\$0\\s+(?:in\\s+)?(?:federal\\s+)?tax|personal\\s+finance|mortgage\\s+rate|credit\\s+card|credit\\s+score|student\\s+loan|budgeting|passive\\s+income|millionaire\\s+by|how\\s+to\\s+retire|if\\s+you\\s+invested\\s+\\$|turned\\s+\\$[\\d,]+\\s+into\\s+\\$|your\\s+\\$[\\d,]+\\s+in\\s+[A-Z]{2,5}\\s+holds)\\b',
+  // 영문 시장조사 보도자료 스팸
+  '\\b(?:market\\s+forecast\\s+to\\s+grow|market\\s+report\\s+20\\d\\d|global\\s+strategic\\s+business\\s+report|profiling\\s+.{2,90}other\\s+key\\s+players|researchandmarkets|cagr\\s+of\\s+\\d)\\b',
+  // 영문 전직 임원 영입 홍보
+  '\\b(?:names|appoints|hires)\\s+former\\b',
+  // 한글 개인 재테크·세금·무관 종합 기사
+  '(?:은퇴\\s*부부|연금\\s*저축|노후\\s*자금|세금\\s*0원|절세\\s*전략|양도세\\s*절세|재테크\\s*꿀팁|대출\\s*금리\\s*비교|신용카드\\s*추천|부자\\s*되는\\s*법|로또|청약|부동산\\s*분양|오늘뉴스\\s*종합|\\[포토\\]|\\[부고\\]|\\[인사\\]|\\[취재수첩\\]|\\[창간기획\\])',
+].join('|'), 'i');
+
+// 등락 원인 단어 (우선 순위 가점)
+const _BR_NEWS_CAUSE_RE = /(?:왜|이유|배경|급등|급락|폭등|폭락|강세|약세|반등|하락|상승|출렁|실적|어닝|가이던스|전망|목표가|목표주가|투자의견|상향|하향|컨센서스|자사주|수주|인수|빅딜|계약|투자|우려|악재|호재|규제|관세|\b(?:why|soar(?:s|ed|ing)?|jump(?:s|ed|ing)?|pop(?:s|ped|ping)?|surge(?:s|d|ing)?|rall(?:y|ies|ied|ying)|climb(?:s|ed|ing)?|rise(?:s|n)?|rising|fall(?:s|ing)?|fell|plunge(?:s|d|ing)?|tumble(?:s|d|ing)?|drop(?:s|ped|ping)?|slide(?:s|d|ing)?|slump(?:s|ed|ing)?|sink(?:s|ing)?|sank|crash(?:es|ed|ing)?|selloff|sell-off|upgrade(?:s|d)?|downgrade(?:s|d)?|price\s+target|raises?\s+[\w\s]{0,24}target|cuts?\s+[\w\s]{0,24}target|earnings|guidance|outlook|backlog|buyback|beat(?:s|ing)?|miss(?:es|ed)?|revenue|profit|forecast|warn(?:s|ed|ing)?|probe|lawsuit|tariff|deal|acquir(?:e|es|ed|ing)|acquisition)\b)/ig;
+const _BR_NEWS_STRONG_CAUSE_RE = /(?:왜|급등|급락|폭등|폭락|목표가|목표주가|실적|가이던스|상향|하향|자사주|빅딜|인수|\b(?:why|soar(?:s|ed|ing)?|jump(?:s|ed|ing)?|pop(?:s|ped|ping)?|surge(?:s|d|ing)?|plunge(?:s|d|ing)?|tumble(?:s|d|ing)?|upgrade(?:s|d)?|downgrade(?:s|d)?|price\s+target|raises?\s+[\w\s]{0,24}target|cuts?\s+[\w\s]{0,24}target|earnings|guidance|backlog|buyback)\b)/i;
+const _BR_SAMSUNG_OTHER_RE = /삼성(?:바이오|물산|생명|화재|증권|카드|SDI|전기|중공업|엔지니어링|E&A|자산운용|SDS|에스디에스)/;
+
+function _brIsBriefVisible() {
+  if (typeof _currentView !== 'undefined' && _currentView !== 'brief') return false;
+  if (_bf.subtab !== 'overview') return false;
+  if (_bf.semiCollapsed) return false;
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
+  const view = document.getElementById('view-brief');
+  if (!view || view.offsetParent === null) return false;
+  return true;
+}
+
+function _brEscapeRe(s) {
+  return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function _brNewsAgeHours(n) {
+  if (!n) return null;
+  if (n.timestamp != null && isFinite(Number(n.timestamp))) {
+    let tsSec = Number(n.timestamp);
+    if (tsSec > 1e12) tsSec = tsSec / 1000;
+    return (Date.now() / 1000 - tsSec) / 3600;
+  }
+  const t = String(n.time || '').trim();
+  if (!t) return null;
+  if (/방금|지금/.test(t)) return 0;
+  let m = t.match(/(\d+)\s*초\s*전/);
+  if (m) return Number(m[1]) / 3600;
+  m = t.match(/(\d+)\s*분\s*전/);
+  if (m) return Number(m[1]) / 60;
+  m = t.match(/(\d+)\s*시간\s*전/);
+  if (m) return Number(m[1]);
+  m = t.match(/(\d+)\s*일\s*전/);
+  if (m) return Number(m[1]) * 24 + 1; // '1일 전'은 24시간 초과로 취급
+  m = t.match(/(\d+)\s*주\s*전/);
+  if (m) return Number(m[1]) * 168;
+  m = t.match(/(\d+)\s*(?:개월|달)\s*전/);
+  if (m) return Number(m[1]) * 720;
+  return null;
+}
+
+function _brNewsTimeLabel(n) {
+  const t = String((n && n.time) || '').trim();
+  if (t) return t;
+  const h = _brNewsAgeHours(n);
+  if (h == null || !isFinite(h)) return '';
+  if (h < 1 / 60) return '방금 전';
+  if (h < 1) return `${Math.max(1, Math.round(h * 60))}분 전`;
+  if (h < 24) return `${Math.max(1, Math.round(h))}시간 전`;
+  return `${Math.round(h / 24)}일 전`;
+}
+
+function _brStockNewsAliases(stock) {
+  const aliases = [];
+  const add = (val, caseSensitive = false) => {
+    const v = String(val || '').trim();
+    if (!v || v.length < 2) return;
+    if (!aliases.some(x => x.v.toLowerCase() === v.toLowerCase() && x.cs === caseSensitive)) {
+      aliases.push({ v, cs: caseSensitive });
+    }
+  };
+  if (stock._isKr || isKrTicker(stock.ticker)) {
+    const code = stock.code || String(stock.ticker || '').replace(/\.(KS|KQ)$/i, '');
+    (_BR_KR_SEMI_ALIASES[code] || []).forEach(a => add(a, false));
+    add(stock.name, false);
+    if (code) add(code, false);
+    return aliases;
+  }
+  const tk = String(stock.ticker || '').toUpperCase();
+  if (tk) add(tk, tk.length <= 2); // 2글자 티커(MU 등)는 대문자 정확 매칭
+  (_BR_US_EXTRA_ALIASES[tk] || []).forEach(a => add(a, false));
+
+  // 영문 회사명 핵심어 추출 (Inc./Corp./Technologies 등 제거)
+  const rawEn = String(stock.name || '').replace(/[,.'’]/g, ' ').replace(/\b(?:Inc|Corp|Corporation|Ltd|Limited|PLC|NV|Holdings?|Group|Technolog(?:y|ies)|Semiconductors?|Systems?|Devices?|Instruments?|Communications?|Company|Co|US|Class\s+[A-Z])\b/gi, ' ').replace(/\s+/g, ' ').trim();
+  if (rawEn.length >= 3) {
+    add(rawEn, false);
+    const firstWord = rawEn.split(' ')[0];
+    if (firstWord && firstWord.length >= 4 && !/^(The|New|First|Global|United|American|National|General)$/i.test(firstWord)) {
+      add(firstWord, false);
+    }
+  }
+  // 한글 표시명
+  const disp = String(_brDispName(stock) || '').replace(/\([^)]*\)/g, '').trim();
+  if (disp.length >= 2) {
+    add(disp, false);
+    const koFirst = disp.split(/\s+/)[0];
+    if (koFirst && koFirst.length >= 2 && koFirst !== 'T-모바일') add(koFirst, false);
+  }
+  return aliases;
+}
+
+function _brMatchAliasInTitle(text, alias) {
+  if (!text || !alias || !alias.v) return -1;
+  const isAscii = /^[A-Za-z0-9.\-& ]+$/.test(alias.v);
+  if (isAscii) {
+    const re = new RegExp(`(?:^|[^A-Za-z0-9])(${_brEscapeRe(alias.v)})(?:$|[^A-Za-z0-9])`, alias.cs ? '' : 'i');
+    const m = re.exec(text);
+    return m ? m.index : -1;
+  }
+  // 한글 '삼성' 단독 매칭 시 타 계열사(삼성바이오 등) 오탐 방지
+  if (alias.v === '삼성') {
+    const cleaned = text.replace(_BR_SAMSUNG_OTHER_RE, '    ');
+    return cleaned.indexOf('삼성');
+  }
+  return text.indexOf(alias.v);
+}
+
+function _brMatchesStockTitle(rawTitle, koTitle, stock) {
+  const aliases = _brStockNewsAliases(stock);
+  let bestPos = -1;
+  for (const al of aliases) {
+    const p1 = _brMatchAliasInTitle(rawTitle, al);
+    const p2 = koTitle ? _brMatchAliasInTitle(koTitle, al) : -1;
+    const p = (p1 >= 0 && p2 >= 0) ? Math.min(p1, p2) : Math.max(p1, p2);
+    if (p >= 0 && (bestPos < 0 || p < bestPos)) bestPos = p;
+  }
+  return { matched: bestPos >= 0, early: bestPos >= 0 && bestPos <= 14 };
+}
+
+function _brSelectMoverNews(rawItems, stock, maxItems = 2) {
+  if (!Array.isArray(rawItems) || !rawItems.length) return [];
+  const seenUrl = new Set();
+  const seenTitle = new Set();
+  const scored = [];
+
+  for (const n of rawItems) {
+    if (!n || typeof n !== 'object') continue;
+    if (n.rel === 0) continue;
+    const rawTitle = String(n.title || '').trim();
+    const koTitle = String(n.title_ko || '').trim();
+    const displayTitle = koTitle || rawTitle;
+    const url = String(n.url || '').trim();
+    if (!displayTitle || !/^https?:\/\//i.test(url)) continue;
+
+    // 1) 개인 재테크·세금·스팸 제외
+    const combined = koTitle ? `${rawTitle} ${koTitle}` : rawTitle;
+    if (_BR_NEWS_EXCLUDE_RE.test(combined)) continue;
+
+    // 2) 최근 24시간 안
+    const ageHours = _brNewsAgeHours(n);
+    if (ageHours == null || ageHours < -1 || ageHours > 24) continue;
+
+    // 3) 제목에 종목명/티커 포함
+    const mInfo = _brMatchesStockTitle(rawTitle, koTitle, stock);
+    if (!mInfo.matched) continue;
+
+    // 중복 제거
+    const normTitle = displayTitle.toLowerCase().replace(/[^a-z0-9가-힣]/g, '');
+    if (seenUrl.has(url) || (normTitle && seenTitle.has(normTitle))) continue;
+    seenUrl.add(url);
+    if (normTitle) seenTitle.add(normTitle);
+
+    // 4) 원인 단어 우선 점수
+    let score = 40 + (mInfo.early ? 8 : 0);
+    const matches = combined.match(_BR_NEWS_CAUSE_RE) || [];
+    const uniqCauses = new Set(matches.map(w => w.toLowerCase()));
+    if (uniqCauses.size > 0) {
+      score += 30 + Math.min(12, (uniqCauses.size - 1) * 6);
+    }
+    if (_BR_NEWS_STRONG_CAUSE_RE.test(combined)) score += 12;
+    if (/\btranscript\b/i.test(rawTitle)) score -= 25;
+    score += Math.max(0, 12 - Math.max(0, ageHours) * 0.5);
+
+    scored.push({
+      title: rawTitle,
+      title_ko: koTitle,
+      displayTitle,
+      source: String(n.source || '').trim(),
+      time: _brNewsTimeLabel(n),
+      url,
+      score,
+      ageHours,
+      causeMatched: uniqCauses.size > 0,
+    });
+  }
+
+  scored.sort((a, b) => (b.score - a.score) || (a.ageHours - b.ageHours));
+  return scored.slice(0, maxItems);
+}
+
+function _brPickSemiNewsTargets(soxItems, ndxPool, ndxTopUp, ndxTopDn, krSemi) {
+  // 미국: 평소의 2배 이상 또는 등락 상위 3·하위 3 (중복 제거, 최대 6종목)
+  const usMap = new Map();
+  const addUs = (s) => {
+    if (!s || !s.ticker || usMap.size >= 6) return;
+    if (Math.abs(Number(s._pct || 0)) < 0.1) return;
+    if (!usMap.has(s.ticker)) usMap.set(s.ticker, s);
+  };
+  const allUsMap = new Map();
+  [...soxItems, ...ndxPool].forEach(s => { if (s && s.ticker && !allUsMap.has(s.ticker)) allUsMap.set(s.ticker, s); });
+  const twoX = [...allUsMap.values()]
+    .filter(s => s._relMove >= 2.0)
+    .sort((a, b) => Math.abs(b._pct) - Math.abs(a._pct));
+  twoX.forEach(addUs);
+
+  // 상승 3 · 하락 3 번갈아 채워 최대 6종목
+  const maxLen = Math.max(ndxTopUp.length, ndxTopDn.length);
+  for (let i = 0; i < maxLen && usMap.size < 6; i++) {
+    if (ndxTopUp[i]) addUs(ndxTopUp[i]);
+    if (ndxTopDn[i]) addUs(ndxTopDn[i]);
+  }
+  const us = [...usMap.values()].sort((a, b) => Math.abs(b._pct) - Math.abs(a._pct));
+
+  // 국내 반도체: ±2.0% 이상 또는 평소 2배 이상 크게 움직인 종목 (큰 순 최대 3후보 → 첫 적중 1개만 표시)
+  const kr = (krSemi || [])
+    .map(s => {
+      const pct = Number(s.change_pct || 0);
+      const { estVol, relMove } = _brCalcRelMove(s);
+      return { ...s, _isKr: true, _pct: pct, _estVol: estVol, _relMove: relMove };
+    })
+    .filter(s => s._relMove >= 2.0 || Math.abs(s._pct) >= 2.0)
+    .sort((a, b) => Math.abs(b._pct) - Math.abs(a._pct))
+    .slice(0, 3);
+
+  return { us, kr };
+}
+
+function _brGetCachedSemiNews(key) {
+  const ent = _bf.semiNewsCache.get(key);
+  if (!ent) return null;
+  const ttl = ent.failed ? _BR_SEMI_NEWS_FAIL_TTL : _BR_SEMI_NEWS_TTL;
+  if (Date.now() - ent.ts > ttl) return null;
+  return ent;
+}
+
+function _brEnqueueSemiNews(task) {
+  if (_bf.semiNewsInflight.has(task.key)) return;
+  if (_bf.semiNewsQueue.some(x => x.key === task.key)) return;
+  _bf.semiNewsQueue.push(task);
+  _brPumpSemiNewsQueue();
+}
+
+function _brPumpSemiNewsQueue() {
+  if (!_brIsBriefVisible()) return;
+  while (_bf.semiNewsActive < _BR_SEMI_NEWS_CONC && _bf.semiNewsQueue.length) {
+    const task = _bf.semiNewsQueue.shift();
+    if (!task || _brGetCachedSemiNews(task.key) || _bf.semiNewsInflight.has(task.key)) continue;
+    _bf.semiNewsActive++;
+    _bf.semiNewsInflight.add(task.key);
+    _brFetchSemiNewsTask(task).finally(() => {
+      _bf.semiNewsActive = Math.max(0, _bf.semiNewsActive - 1);
+      _bf.semiNewsInflight.delete(task.key);
+      _brPatchSemiNewsDom();
+      _brPumpSemiNewsQueue();
+    });
+  }
+}
+
+async function _brFetchSemiNewsTask(task) {
+  try {
+    let url = '';
+    if (task.kind === 'us') {
+      const enc = typeof encTk === 'function' ? encTk(task.stock.ticker) : encodeURIComponent(task.stock.ticker);
+      url = `/api/stock-news/${enc}`;
+    } else {
+      const code = task.stock.code || String(task.stock.ticker || '').replace(/\.(KS|KQ)$/i, '');
+      url = `/api/kr-news/${encodeURIComponent(code)}`;
+    }
+    const raw = await api(url);
+    const items = _brSelectMoverNews(Array.isArray(raw) ? raw : [], task.stock, task.kind === 'us' ? 2 : 1);
+    _bf.semiNewsCache.set(task.key, { ts: Date.now(), items, failed: false });
+    // 국내 후보 중 첫 종목에 관련 기사가 없으면 다음 큰 변동 국내 종목 1건 이어서 조회
+    if (task.kind === 'kr' && items.length === 0 && _brIsBriefVisible()) {
+      const krList = (_bf.semiNewsTargets && _bf.semiNewsTargets.kr) || [];
+      const next = krList[task.krIdx + 1];
+      if (next) {
+        const nextCode = next.code || String(next.ticker || '').replace(/\.(KS|KQ)$/i, '');
+        const nextKey = `kr:${nextCode}`;
+        if (!_brGetCachedSemiNews(nextKey)) {
+          _brEnqueueSemiNews({ kind: 'kr', key: nextKey, stock: next, krIdx: task.krIdx + 1 });
+        }
+      }
+    }
+  } catch {
+    _bf.semiNewsCache.set(task.key, { ts: Date.now(), items: [], failed: true });
+  }
+}
+
+function _brScheduleSemiNews(targets) {
+  _bf.semiNewsTargets = targets || { us: [], kr: [] };
+  if (!_brIsBriefVisible()) return;
+
+  // 미국 최대 6종목 (15분 캐시 미스분만 요청)
+  (_bf.semiNewsTargets.us || []).forEach(s => {
+    const key = `us:${s.ticker}`;
+    if (!_brGetCachedSemiNews(key)) {
+      _brEnqueueSemiNews({ kind: 'us', key, stock: s });
+    }
+  });
+
+  // 국내 반도체: 캐시된 것 중 기사가 있는 후보가 이미 있으면 추가 요청 안 함
+  const krList = _bf.semiNewsTargets.kr || [];
+  let krResolved = false;
+  for (let i = 0; i < krList.length; i++) {
+    const s = krList[i];
+    const code = s.code || String(s.ticker || '').replace(/\.(KS|KQ)$/i, '');
+    const key = `kr:${code}`;
+    const cached = _brGetCachedSemiNews(key);
+    if (cached) {
+      if (cached.items && cached.items.length) { krResolved = true; break; }
+      continue; // 캐시상 기사 0건이면 다음 후보 확인
+    }
+    _brEnqueueSemiNews({ kind: 'kr', key, stock: s, krIdx: i });
+    krResolved = true;
+    break;
+  }
+  if (!krResolved && krList.length) { /* all cached empty */ }
+}
+
+function _brRenderNewsTitleInner(n) {
+  const txt = _brEsc(n.displayTitle || n.title_ko || n.title || '');
+  const tr = n.title_ko ? '<span class="nx-tr">번역</span>' : '';
+  return `${txt}${tr}`;
+}
+
+function _brBuildSemiHeadlinesHtml(usTargets) {
+  const rows = [];
+  for (const s of (usTargets || [])) {
+    const ent = _brGetCachedSemiNews(`us:${s.ticker}`);
+    if (!ent || !ent.items || !ent.items.length) continue;
+    rows.push({ stock: s, news: ent.items[0] });
+    if (rows.length >= 3) break;
+  }
+  if (!rows.length) return '';
+  return `
+    <div class="br-semi-hl-hd">
+      <span>📰 주요 원인 기사</span>
+      <span class="br-sec-sub">가장 크게 움직인 종목 순 · 기사 제목 그대로</span>
+    </div>
+    <div class="br-semi-hl-list">
+      ${rows.map(({ stock: s, news: n }) => {
+        const cls = s._pct > 0 ? 'up' : s._pct < 0 ? 'down' : 'flat';
+        const pctStr = `${s._pct >= 0 ? '+' : ''}${s._pct.toFixed(2)}%`;
+        const origAttr = n.title_ko && n.title ? ` title="${_brEsc(n.title)}"` : '';
+        const meta = [n.source, n.time].filter(Boolean).join(' · ');
+        return `
+          <a class="br-semi-hl-row" href="${_brEsc(n.url)}" target="_blank" rel="noopener noreferrer"${origAttr}>
+            <span class="br-semi-hl-tk ${cls}">${_brEsc(s.ticker)} ${pctStr}</span>
+            <span class="br-semi-hl-t">${_brRenderNewsTitleInner(n)}</span>
+            ${meta ? `<span class="br-semi-hl-meta">${_brEsc(meta)}</span>` : ''}
+          </a>`;
+      }).join('')}
+    </div>`;
+}
+
+function _brBuildMoverNewsHtml(ticker) {
+  const ent = _brGetCachedSemiNews(`us:${ticker}`);
+  if (!ent || !ent.items || !ent.items.length) return '';
+  return ent.items.slice(0, 2).map(n => {
+    const origAttr = n.title_ko && n.title ? ` title="${_brEsc(n.title)}"` : '';
+    const meta = [n.source, n.time].filter(Boolean).join(' · ');
+    return `
+      <a class="br-semi-news-link" href="${_brEsc(n.url)}" target="_blank" rel="noopener noreferrer"${origAttr}>
+        <span class="br-semi-news-t">${_brRenderNewsTitleInner(n)}</span>
+        ${meta ? `<span class="br-semi-news-m">${_brEsc(meta)}</span>` : ''}
+      </a>`;
+  }).join('');
+}
+
+function _brBuildExtraSoxNewsHtml(usTargets, ndxShownSet) {
+  const extra = (usTargets || []).filter(s => !ndxShownSet.has(s.ticker));
+  const blocks = [];
+  for (const s of extra) {
+    const ent = _brGetCachedSemiNews(`us:${s.ticker}`);
+    if (!ent || !ent.items || !ent.items.length) continue;
+    const cls = s._pct > 0 ? 'up' : s._pct < 0 ? 'down' : 'flat';
+    const pctStr = `${s._pct >= 0 ? '+' : ''}${s._pct.toFixed(2)}%`;
+    blocks.push(`
+      <div class="br-semi-extra-item">
+        <div class="br-semi-extra-hd">
+          <span class="br-semi-hl-tk ${cls}">${_brEsc(_brDispName(s))} (${_brEsc(s.ticker)}) ${pctStr}</span>
+          <span class="br-semi-vol hot">×${s._relMove.toFixed(1)}배</span>
+        </div>
+        <div class="br-semi-mv-news">${_brBuildMoverNewsHtml(s.ticker)}</div>
+      </div>`);
+  }
+  return blocks.join('');
+}
+
+function _brBuildKrSemiNewsHtml(krCandidates) {
+  for (const s of (krCandidates || [])) {
+    const code = s.code || String(s.ticker || '').replace(/\.(KS|KQ)$/i, '');
+    const ent = _brGetCachedSemiNews(`kr:${code}`);
+    if (!ent || !ent.items || !ent.items.length) continue;
+    const n = ent.items[0];
+    const cls = s._pct > 0 ? 'up' : s._pct < 0 ? 'down' : 'flat';
+    const pctStr = `${s._pct >= 0 ? '+' : ''}${s._pct.toFixed(2)}%`;
+    const meta = [n.source, n.time].filter(Boolean).join(' · ');
+    return `
+      <a class="br-semi-hl-row br-semi-kr-news-row" href="${_brEsc(n.url)}" target="_blank" rel="noopener noreferrer">
+        <span class="br-semi-hl-tk ${cls}">${_brEsc(_brDispName(s))} ${pctStr}</span>
+        <span class="br-semi-hl-t">${_brRenderNewsTitleInner(n)}</span>
+        ${meta ? `<span class="br-semi-hl-meta">${_brEsc(meta)}</span>` : ''}
+      </a>`;
+  }
+  return '';
+}
+
+function _brPatchSemiNewsDom() {
+  const sec = document.getElementById('br-sec-semi');
+  if (!sec) return;
+  const targets = _bf.semiNewsTargets || { us: [], kr: [] };
+  const hlEl = document.getElementById('br-semi-headlines');
+  if (hlEl) hlEl.innerHTML = _brBuildSemiHeadlinesHtml(targets.us);
+
+  const ndxShown = new Set();
+  sec.querySelectorAll('.br-semi-mv-news[data-news-tk]').forEach(el => {
+    const tk = el.dataset.newsTk;
+    if (!tk) return;
+    ndxShown.add(tk);
+    el.innerHTML = _brBuildMoverNewsHtml(tk);
+  });
+
+  const extraEl = document.getElementById('br-semi-extra-news');
+  if (extraEl) extraEl.innerHTML = _brBuildExtraSoxNewsHtml(targets.us, ndxShown);
+
+  const krEl = document.getElementById('br-semi-kr-news');
+  if (krEl) krEl.innerHTML = _brBuildKrSemiNewsHtml(targets.kr);
+}
+
+function _brUsMarketState() {
+  const now = new Date();
+  const et = new Date(now.toLocaleString('en-US', { timeZone: 'America/New_York' }));
+  const eDay = et.getDay();
+  const eMin = et.getHours() * 60 + et.getMinutes();
+  if (eDay >= 1 && eDay <= 5) {
+    if (eMin >= 9 * 60 + 30 && eMin < 16 * 60) {
+      return { key: 'open', label: '미국 장중', badgeCls: 'br-b-up', isLive: true };
+    }
+    if (eMin >= 4 * 60 && eMin < 9 * 60 + 30) {
+      return { key: 'pre', label: '미국 장 전', badgeCls: 'br-b-warn', isLive: false };
+    }
+  }
+  return { key: 'closed', label: '지난밤 마감', badgeCls: 'br-b-muted', isLive: false };
+}
+
+function _brBuildSemiPlain(sox, ndx, usState, phase) {
+  if (!sox || !ndx) {
+    return '필라델피아 반도체·나스닥100 지수 시세를 불러오고 있어요.';
+  }
+  const soxPct = Number(sox.change_pct || 0);
+  const ndxPct = Number(ndx.change_pct || 0);
+  const diff = soxPct - ndxPct;
+  const absDiff = Math.abs(diff).toFixed(1);
+  const krTarget = phase.key === 'kr_open'
+    ? '국내 반도체(삼성전자·SK하이닉스) 장중 흐름에'
+    : usState.isLive
+      ? '국내 반도체(삼성전자·SK하이닉스) 다음 장 출발에'
+      : '국내 반도체(삼성전자·SK하이닉스) 아침 출발에';
+
+  // 반도체 - 나스닥 차이 ±0.5%p 기준 3종
+  if (diff >= 0.5) {
+    if (soxPct < 0) {
+      return `반도체가 나스닥보다 <b class="up">${absDiff}%p</b> 덜 ${usState.isLive ? '빠지고 있어요' : '빠졌어요'} — ${krTarget} 하방 방어 기대`;
+    }
+    return `반도체가 나스닥보다 <b class="up">${absDiff}%p</b> 더 ${usState.isLive ? '오르고 있어요' : '올랐어요'} — ${krTarget} 우호적`;
+  }
+  if (diff <= -0.5) {
+    if (soxPct > 0) {
+      return `반도체가 나스닥보다 <b class="down">${absDiff}%p</b> 덜 ${usState.isLive ? '오르고 있어요' : '올랐어요'} — ${krTarget} 상대적 탄력 둔화 주의`;
+    }
+    return `반도체가 나스닥보다 <b class="down">${absDiff}%p</b> 더 ${usState.isLive ? '빠지고 있어요' : '빠졌어요'} — ${krTarget} 부담`;
+  }
+  const diffSign = diff > 0 ? `+${diff.toFixed(1)}` : diff.toFixed(1);
+  return `반도체와 나스닥이 비슷한 흐름이에요(차이 <b>${diffSign}%p</b>) — 개별 실적·종목 움직임 중심`;
+}
+
+function _brRenderSemiSection(lk, idxMap, phase) {
+  const usState = _brUsMarketState();
+  const sox = idxMap.get('PHLX Semi') || null;
+  const ndxKey = idxMap.has('US Tech 100') ? 'US Tech 100' : 'NASDAQ';
+  const ndx = idxMap.get(ndxKey) || null;
+
+  const renderIdxPill = (key, title, obj) => {
+    const sym = (typeof _INDEX_SYMBOL !== 'undefined' && _INDEX_SYMBOL[key]) || '';
+    const fl = _bf.flashIdx[key] ? ` br-flash-${_bf.flashIdx[key]}` : '';
+    const click = sym ? ` onclick="navigateToChart('${_brEsc(sym)}')"` : '';
+    if (!obj) {
+      return `<div class="br-semi-idx${fl}"${click}><span class="br-semi-idx-nm">${_brEsc(title)}</span><span class="br-semi-idx-v">—</span><span class="br-semi-idx-p flat">—</span></div>`;
+    }
+    const pct = Number(obj.change_pct || 0);
+    const cls = pct > 0 ? 'up' : pct < 0 ? 'down' : 'flat';
+    const valStr = Number(obj.value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return `
+      <div class="br-semi-idx${fl}"${click} title="${_brEsc(title)} 차트 보기">
+        <span class="br-semi-idx-nm">${_brEsc(title)}</span>
+        <span class="br-semi-idx-v">${valStr}</span>
+        <span class="br-semi-idx-p ${cls}">${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%</span>
+      </div>`;
+  };
+
+  const soxTitle = '필라델피아 반도체';
+  const ndxTitle = ndxKey === 'US Tech 100' ? '나스닥100 선물' : '나스닥';
+  const plainSentence = _brBuildSemiPlain(sox, ndx, usState, phase);
+
+  // 3. 반도체 주요 종목 (고정 목록 중 화면 자료에 있는 것만)
+  const soxItems = _BR_SOX_TICKERS
+    .map(tk => lk.byTicker.get(tk))
+    .filter(Boolean)
+    .slice(0, 12)
+    .map(s => {
+      const pct = Number(s.change_pct || 0);
+      const { estVol, relMove } = _brCalcRelMove(s);
+      return { ...s, _pct: pct, _estVol: estVol, _relMove: relMove };
+    });
+
+  const soxChipsHtml = soxItems.length ? soxItems.map(s => {
+    const cls = s._pct > 0 ? 'up' : s._pct < 0 ? 'down' : 'flat';
+    const fl = _bf.flashTickers[s.ticker] ? ` br-flash-${_bf.flashTickers[s.ticker]}` : '';
+    const hot = s._relMove >= 2.0 ? ' hot' : '';
+    const tip = `${_brDispName(s)} (${s.ticker}) · 평소 하루 약 ±${s._estVol.toFixed(1)}% 대비 ${s._relMove.toFixed(1)}배`;
+    return `
+      <div class="br-semi-chip${fl}${hot}" onclick="_brOpenStock('${_brEsc(s.ticker)}')" title="${_brEsc(tip)}">
+        <div class="br-semi-chip-top">
+          <span class="br-semi-chip-nm">${_brEsc(_brDispName(s))}</span>
+          <span class="br-semi-chip-tk">${_brEsc(s.ticker)}</span>
+        </div>
+        <div class="br-semi-chip-bot">
+          <span class="br-semi-chip-pct ${cls}">${s._pct >= 0 ? '+' : ''}${s._pct.toFixed(2)}%</span>
+          <span class="br-semi-vol${hot}">×${s._relMove.toFixed(1)}배</span>
+        </div>
+      </div>`;
+  }).join('') : '<div class="br-empty">미국 반도체 종목 시세를 불러오고 있어요.</div>';
+
+  // 4. 나스닥100 크게 움직인 종목 (상승 3 · 하락 3 + 평소 2배 이상 N개)
+  const ndxPoolRaw = (_bf.nasdaq100 || [])
+    .map(tk => lk.byTicker.get(tk))
+    .filter(s => s && s.change_pct != null && isFinite(Number(s.change_pct)))
+    .map(s => {
+      const pct = Number(s.change_pct || 0);
+      const { estVol, relMove } = _brCalcRelMove(s);
+      return { ...s, _pct: pct, _estVol: estVol, _relMove: relMove };
+    });
+
+  // 같은 회사 복수 클래스(GOOG/GOOGL) 중복 제거: 변동폭이 더 큰 1개 유지
+  const googPair = ndxPoolRaw.filter(s => s.ticker === 'GOOG' || s.ticker === 'GOOGL');
+  let dropGoog = '';
+  if (googPair.length === 2) {
+    dropGoog = Math.abs(googPair[0]._pct) >= Math.abs(googPair[1]._pct) ? googPair[1].ticker : googPair[0].ticker;
+  }
+  const ndxPool = dropGoog ? ndxPoolRaw.filter(s => s.ticker !== dropGoog) : ndxPoolRaw;
+
+  const ndxBigCount = ndxPool.filter(s => s._relMove >= 2.0).length;
+  const ndxTopUp = [...ndxPool].filter(s => s._pct > 0).sort((a, b) => b._pct - a._pct).slice(0, 3);
+  const ndxTopDn = [...ndxPool].filter(s => s._pct < 0).sort((a, b) => a._pct - b._pct).slice(0, 3);
+
+  // 5. 국내 연결 한 줄 (SK하이닉스·삼성전자·한미반도체 등)
+  const krSemi = _BR_KR_SEMI_TICKERS.map(tk => lk.byTicker.get(tk)).filter(Boolean);
+
+  // 6. 크게 움직인 종목 기사 대상 선별 (미국 최대 6 + 국내 반도체 큰 변동 후보)
+  const newsTargets = _brPickSemiNewsTargets(soxItems, ndxPool, ndxTopUp, ndxTopDn, krSemi);
+  const newsTargetSet = new Set(newsTargets.us.map(s => s.ticker));
+  const ndxShownSet = new Set([...ndxTopUp, ...ndxTopDn].map(s => s.ticker));
+  const headlinesHtml = _brBuildSemiHeadlinesHtml(newsTargets.us);
+  const extraSoxNewsHtml = _brBuildExtraSoxNewsHtml(newsTargets.us, ndxShownSet);
+  const krNewsHtml = _brBuildKrSemiNewsHtml(newsTargets.kr);
+
+  const renderMoverRow = (s) => {
+    const cls = s._pct > 0 ? 'up' : s._pct < 0 ? 'down' : 'flat';
+    const fl = _bf.flashTickers[s.ticker] ? ` br-flash-${_bf.flashTickers[s.ticker]}` : '';
+    const hot = s._relMove >= 2.0 ? ' hot' : '';
+    const tip = `평소 하루 약 ±${s._estVol.toFixed(1)}% 대비 ${s._relMove.toFixed(1)}배`;
+    const mvNewsHtml = newsTargetSet.has(s.ticker) ? _brBuildMoverNewsHtml(s.ticker) : '';
+    return `
+      <div class="br-semi-mv-item">
+        <div class="br-semi-mv-row${fl}" onclick="_brOpenStock('${_brEsc(s.ticker)}')" title="${_brEsc(tip)}">
+          <div class="br-semi-mv-l">
+            <span class="br-semi-mv-nm">${_brEsc(_brDispName(s))}</span>
+            <span class="br-semi-mv-tk">${_brEsc(s.ticker)}</span>
+          </div>
+          <div class="br-semi-mv-r">
+            <span class="br-semi-vol${hot}">×${s._relMove.toFixed(1)}배</span>
+            <span class="br-semi-mv-pct ${cls}">${s._pct >= 0 ? '+' : ''}${s._pct.toFixed(2)}%</span>
+          </div>
+        </div>
+        ${newsTargetSet.has(s.ticker) ? `<div class="br-semi-mv-news" data-news-tk="${_brEsc(s.ticker)}">${mvNewsHtml}</div>` : ''}
+      </div>`;
+  };
+
+  const ndxHtml = ndxPool.length ? `
+    <div class="br-semi-ndx-grid">
+      <div class="br-semi-ndx-col">
+        <div class="br-semi-col-hd up">▲ 크게 오른 3</div>
+        ${ndxTopUp.length ? ndxTopUp.map(renderMoverRow).join('') : '<div class="br-empty">오른 종목이 없어요.</div>'}
+      </div>
+      <div class="br-semi-ndx-col">
+        <div class="br-semi-col-hd down">▼ 크게 내린 3</div>
+        ${ndxTopDn.length ? ndxTopDn.map(renderMoverRow).join('') : '<div class="br-empty">내린 종목이 없어요.</div>'}
+      </div>
+    </div>` : '<div class="br-empty">나스닥100 구성 종목을 불러오고 있어요.</div>';
+
+  const krSemiLabel = phase.key === 'kr_open' ? '🇰🇷 국내 반도체 지금' : '🇰🇷 국내 반도체 최근';
+  const krBarHtml = krSemi.length ? `
+    <div class="br-semi-kr-bar">
+      <div class="br-semi-kr-top">
+        <span class="br-semi-kr-lbl">${krSemiLabel}</span>
+        <div class="br-semi-kr-list">
+          ${krSemi.map(s => {
+            const pct = Number(s.change_pct || 0);
+            const cls = pct > 0 ? 'up' : pct < 0 ? 'down' : 'flat';
+            const fl = _bf.flashTickers[s.ticker] ? ` br-flash-${_bf.flashTickers[s.ticker]}` : '';
+            return `<button type="button" class="br-semi-kr-chip${fl}" onclick="_brOpenStock('${_brEsc(s.ticker)}')"><span>${_brEsc(_brDispName(s))}</span><b class="${cls}">${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%</b></button>`;
+          }).join('')}
+        </div>
+      </div>
+      <div class="br-semi-kr-news" id="br-semi-kr-news">${krNewsHtml}</div>
+    </div>` : '';
+
+  const collapsed = !!_bf.semiCollapsed;
+  return {
+    newsTargets,
+    html: `
+    <section class="br-card br-semi-card${collapsed ? ' collapsed' : ''}" id="br-sec-semi">
+      <div class="br-semi-hd">
+        <div class="br-semi-hd-top">
+          <div class="br-sec-t">
+            🇺🇸 반도체·나스닥100
+            <span class="br-badge ${usState.badgeCls}" id="br-semi-state">${_brEsc(usState.label)}</span>
+          </div>
+          <button type="button" class="br-semi-fold-btn" id="br-semi-fold-btn" aria-expanded="${collapsed ? 'false' : 'true'}" onclick="_brToggleSemiFold()">
+            ${collapsed ? '펼치기 ▾' : '접기 ▴'}
+          </button>
+        </div>
+        <div class="br-semi-idx-row">
+          ${renderIdxPill('PHLX Semi', soxTitle, sox)}
+          ${renderIdxPill(ndxKey, ndxTitle, ndx)}
+        </div>
+      </div>
+      <div class="br-semi-body" id="br-semi-body">
+        <div class="br-semi-plain" id="br-semi-plain">${plainSentence}</div>
+        <div class="br-semi-headlines" id="br-semi-headlines">${headlinesHtml}</div>
+        <div class="br-semi-sub-hd">
+          <span>반도체 주요 종목</span>
+          <span class="br-sec-sub">등락% · 평소 변동폭 대비 배수 · 누르면 상세 팝업</span>
+        </div>
+        <div class="br-semi-chips" id="br-semi-sox-chips">${soxChipsHtml}</div>
+        <div class="br-semi-extra-news" id="br-semi-extra-news">${extraSoxNewsHtml}</div>
+        <div class="br-semi-sub-hd">
+          <span>나스닥100 크게 움직인 종목</span>
+          <span class="br-badge ${ndxBigCount > 0 ? 'br-b-warn' : 'br-b-muted'}" id="br-semi-big-cnt" title="평소 변동폭의 2배 이상 움직인 나스닥100 종목 수">평소보다 크게 움직인 종목 ${ndxBigCount}개</span>
+        </div>
+        ${ndxHtml}
+        ${krBarHtml}
+      </div>
+    </section>`,
+  };
 }
 
 // ── 전체 새 브리핑 렌더 ────────────────────────────────────────────────────────
@@ -1405,6 +2127,10 @@ function _brRenderNow() {
       <a class="br-link" onclick="openDailyReport()">시황 탭 →</a>
     </section>`;
 
+  // 고정 칸: 🇺🇸 반도체·나스닥100 (「⭐ 나에게 중요한 것」 아래 항상 노출)
+  const semiRes = _brRenderSemiSection(lk, idxMap, phase);
+  const secSemiHtml = semiRes.html;
+
   // 맨 아래 접힌 칸: 오늘 기록 N건 (BRL, 7일 보관)
   const logs = _brTodayLogs();
   const prevLogOpen = !!document.getElementById('br-log-details')?.open;
@@ -1423,6 +2149,7 @@ function _brRenderNow() {
       ${sec3Html}
       ${sec4Html}
     </div>
+    ${secSemiHtml}
     <div class="br-grid-2">
       ${sec5Html}
       ${sec6Html}
@@ -1434,6 +2161,9 @@ function _brRenderNow() {
   // 깜빡임 플래그는 1회 렌더 뒤 초기화
   _bf.flashTickers = {};
   _bf.flashIdx = {};
+
+  // 반도체·나스닥100 큰 변동 종목 원인 기사 비동기 로드 (브리핑 탭 표시 중일 때만, 15분 캐시, 동시 3개 이하)
+  _brScheduleSemiNews(semiRes.newsTargets);
 }
 
 function _brRenderLogBody(logs) {
@@ -1468,6 +2198,10 @@ function _brRenderLog() {
 }
 
 // ── UI 인터랙션 헬퍼 ───────────────────────────────────────────────────────────
+function _brToggleSemiFold() {
+  _bf.semiCollapsed = !_bf.semiCollapsed;
+  _brRenderNow();
+}
 function _brToggleShowAllMy() {
   _bf.showAllMy = !_bf.showAllMy;
   _brRenderNow();
