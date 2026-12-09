@@ -354,6 +354,7 @@ function _udRefreshViews() {
   try {
     if (_currentView === 'watchlist') initWatchlist();
     else if (_currentView === 'portfolio') initPortfolio();
+    else if (_currentView === 'brief' && typeof refreshBriefNow === 'function') refreshBriefNow();
   } catch {}
 }
 async function _udSync(first) {
@@ -788,6 +789,7 @@ function switchView(name) {
   }
   if (name !== 'chart'     && typeof stopChartTimers       === 'function') stopChartTimers();
   if (name !== 'portfolio' && typeof stopPortfolioRefresh  === 'function') stopPortfolioRefresh();
+  if (name !== 'brief'     && typeof stopBriefTimers       === 'function') stopBriefTimers();
   if (name !== 'cond'      && typeof stopCondSearch        === 'function' && !document.body.classList.contains('cs-dock')) stopCondSearch();
 
   // 첫 진입 시 각 탭 초기화 (스크리너는 매번 재로드)
@@ -795,7 +797,10 @@ function switchView(name) {
   if (name === 'heatmap'  && !_heatmapInited)     { initHeatmap();   _heatmapInited   = true; }
   if (name === 'chart'    && !_chartInited)       { initChart();     _chartInited     = true; }
   if (name === 'news'     && !_newsInited)        { initNews();      _newsInited      = true; }
-  if (name === 'brief'    && !_briefInited)       { initBrief();     _briefInited     = true; }
+  if (name === 'brief') {
+    if (!_briefInited) { initBrief(); _briefInited = true; }
+    else if (typeof onBriefEnter === 'function') onBriefEnter();
+  }
   if (name === 'earnings' && !_earningsInited)   { initEarnings();  _earningsInited  = true; }
   // 워치리스트는 진입할 때마다 최신 데이터로 갱신
   if (name === 'watchlist')  { initWatchlist();  _watchlistInited  = true; }
@@ -2954,6 +2959,7 @@ function _rtTickers() {
   const set = new Set();
   if (typeof WL !== 'undefined') WL.load().forEach(t => set.add(t));
   if (typeof PT !== 'undefined') PT.tickers().forEach(t => set.add(t));
+  if (_currentView === 'brief' && typeof briefRtTickers === 'function') briefRtTickers().forEach(t => set.add(t));
   if (typeof _currentTicker !== 'undefined' && _currentTicker && !/^\^|=/.test(_currentTicker)) set.add(_currentTicker);
   return [...set].slice(0, 300);
 }
@@ -2991,6 +2997,7 @@ async function _rtApply(quotes) {
   if (_currentView === 'portfolio' && typeof renderPortfolio === 'function')
     await keep('#pt-content .table-wrap', () => renderPortfolio({ cached: true }));
   if (_currentView === 'home') { renderHomeWatchlistSummary(); renderHomePortfolioSummary(); }
+  if (_currentView === 'brief' && typeof briefOnRealtimeQuotes === 'function') briefOnRealtimeQuotes(quotes);
 }
 
 // ── 타임스탬프 ────────────────────────────────────────────────────────────────
@@ -3028,6 +3035,10 @@ async function _refreshCurrentView() {
     if (_currentView === 'watchlist' && typeof renderWatchlist === 'function' && !_isTypingInTable()) {
       renderWatchlist();
     }
+    // 브리핑이 열려있으면 실시간 숫자 갱신
+    if (_currentView === 'brief' && typeof briefRefreshLive === 'function') {
+      briefRefreshLive(stocks);
+    }
     // 가격 알림 확인 — 차트 탭을 안 보고 있어도(다른 탭이거나 다른 티커여도) 동작
     if (typeof _checkAllAlerts === 'function') _checkAllAlerts(stocks);
     updateTimestamp();
@@ -3042,12 +3053,14 @@ function initSocketIO() {
     if (el) el.classList.remove('disconnected');
     updateTimestamp();
     if (_fallbackPollTimer) { clearInterval(_fallbackPollTimer); _fallbackPollTimer = null; }
+    if (typeof briefOnSocketStatus === 'function') briefOnSocketStatus(true);
   });
 
   socket.on('disconnect', () => {
     const el = document.getElementById('last-updated');
     if (el) { el.textContent = '⚠ 연결 끊김'; el.classList.add('disconnected'); }
     if (!_fallbackPollTimer) _fallbackPollTimer = setInterval(_refreshCurrentView, 30000);
+    if (typeof briefOnSocketStatus === 'function') briefOnSocketStatus(false);
   });
 
   // 종목 가격 갱신 Push
@@ -3060,7 +3073,10 @@ function initSocketIO() {
   socket.on('rt_quotes', msg => _rtApply((msg || {}).quotes || {}));
   socket.on('rt_indices', msg => {
     const indices = (msg || {}).indices;
-    if (indices && indices.length) { _setUsdKrwFromIndices(indices); renderIndices(indices); }
+    if (indices && indices.length) {
+      _setUsdKrwFromIndices(indices); renderIndices(indices);
+      if (_currentView === 'brief' && typeof briefOnIndices === 'function') briefOnIndices(indices);
+    }
   });
 
   // 국내주식 가격 갱신 Push
@@ -3075,6 +3091,7 @@ function initSocketIO() {
         renderWatchlist();
       }
       if (Array.isArray(krStocks) && krStocks.length) window._krStocks = krStocks;   // 글로벌 검색·홈 상위 종목 공용
+      if (_currentView === 'brief' && typeof briefRefreshLive === 'function') briefRefreshLive(null, krStocks);
       if (_currentView === 'home' && _top.market === 'kr') _renderTop();
       if (typeof _checkAllAlerts === 'function') _checkAllAlerts(krStocks);
       updateTimestamp();
@@ -3089,6 +3106,7 @@ function initSocketIO() {
       if (_currentView === 'home') {
         buildTickerTape(indices, stocks);
       }
+      if (_currentView === 'brief' && typeof briefOnIndices === 'function') briefOnIndices(indices);
       updateTimestamp();
     } catch {}
   });

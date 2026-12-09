@@ -1,5 +1,7 @@
 /* ═══════════════════════════════════════════════════════════════
-   brief.js — 일간/주간/월간 Market Brief 탭
+   brief.js — 지금 나한테 중요한 것 중심 실시간 브리핑 탭 (12-09 개편)
+   - 첫 화면: 0.경보 1.지금 2.한 줄로 3.TOP3 4.내 종목 5.오늘·내일 6.신호 7.시황 한 줄 + 오늘 기록(BRL)
+   - 작은 탭 [신호·스캐너]: 기존 스캐너 표 11개·신호·경제일정·시장분위기·공포탐욕 보존
    ═══════════════════════════════════════════════════════════════ */
 
 let _briefPeriod = 'daily';
@@ -7,9 +9,282 @@ let _lastDailySignals = { us: null, kr: null };
 const _hideWeakSell = { us: false, kr: false };
 
 // 미국 종목은 한글 이름 우선 (11-24 — 서버 신호 목록엔 영어 이름만 있음)
-function _briefName(s) { return _isKrStock(s.ticker || '') ? (s.name || '') : usNameKo(s.ticker, shortEnName(s.name || '')); }
+function _briefName(s) {
+  return (typeof _isKrStock === 'function' ? _isKrStock(s.ticker || '') : /\.(KS|KQ)$/i.test(s.ticker || ''))
+    ? (s.name || '')
+    : (typeof usNameKo === 'function' ? usNameKo(s.ticker, shortEnName(s.name || '')) : (s.name || s.ticker || ''));
+}
 
+function _brEsc(s) {
+  if (typeof _escHtml === 'function') return _escHtml(String(s ?? ''));
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// ── 초보자 금융 용어집 54개 (glossary_draft.md 기반, 5번 순서 수정 반영) ─────────
+const _BR_GLOSSARY = [
+  ['KRX', '한국거래소가 운영하는 우리나라 기본 주식 시장입니다.', '평일 오전 9시~오후 3시 30분까지 열리는 정규 주식 장을 말합니다.'],
+  ['NXT', 'KRX 말고 국내에 새로 생긴 대체거래소(넥스트레이드)로 출근 전·퇴근 후에도 거래됩니다.', '정규장이 끝난 뒤 저녁 8시까지 사고팔 수 있고, 수급 집계에 합산됩니다.'],
+  ['정규장', '하루 중 주식이 공식적으로 가장 활발하게 거래되는 본 거래 시간입니다.', '국내는 09:00~15:30, 미국은 한국 시각 밤 23:30~06:00(서머타임 22:30~05:00)입니다.'],
+  ['프리마켓', '정규장 시작 전에 미리 열리는 시간외 거래입니다.', '미국장 열리기 전 프리마켓 가격은 본장 시작 분위기를 미리 보여줍니다.'],
+  ['애프터마켓', '정규장이 끝난 뒤에 이어지는 시간외 거래입니다.', '실적 발표가 장 마감 후 나올 때 애프터마켓에서 먼저 주가가 움직입니다.'],
+  ['갭 상승', '어제 마감 가격보다 오늘 시작 가격이 껑충 뛰어 오르며 시작하는 현상입니다.', '어제 10,000원에 끝났는데 간밤 호재로 오늘 10,800원(+8%)에 시작하면 갭 상승입니다.'],
+  ['갭 하락', '어제 마감 가격보다 오늘 시작 가격이 뚝 떨어져 시작하는 현상입니다.', '어제 10,000원에 끝났는데 악재로 오늘 9,200원(-8%)에 시작하면 갭 하락입니다.'],
+  ['상한가', '국내 주식이 하루에 오를 수 있는 최대 한도(+30%)입니다.', '어제 10,000원짜리 주식이 하루에 13,000원이 되면 상한가입니다(미국은 제한 없음).'],
+  ['하한가', '국내 주식이 하루에 내릴 수 있는 최대 한도(-30%)입니다.', '어제 10,000원짜리 주식이 하루에 7,000원이 되면 하한가입니다.'],
+  ['시가', '그날 시장에서 처음 거래된 가격입니다.', '아침 9시 첫 체결 가격이 그날의 시가입니다.'],
+  ['종가', '그날 시장이 마감될 때 마지막으로 결정된 가격입니다.', '오후 3시 30분 마감 가격을 종가라고 부릅니다.'],
+  ['서킷브레이커', '시장 전체가 너무 크게 폭락할 때 패닉을 막으려고 20분간 거래를 멈추는 안전장치입니다.', '코스피·코스닥이 전날보다 8% 이상 급락한 상태가 1분 이어지면 1단계가 발동됩니다.'],
+  ['사이드카', '선물 가격이 급변할 때 현물 주식 시장의 프로그램 매매를 5분간 잠시 멈추는 장치입니다.', '코스피200 선물이 ±5% 이상 급등락하면 5분 동안 자동 매매 주문을 멈춥니다.'],
+  ['거래정지', '중대한 사건·심사 때문에 거래소가 그 종목의 매매를 아예 막아둔 상태입니다.', '상장적격성 실질심사 사유 등이 생기면 풀릴 때까지 살 수도 팔 수도 없습니다.'],
+  ['관리종목', '매출 부족·적자 누적·시총 미달 등으로 상장폐지 위험이 있어 거래소가 경고를 붙인 종목입니다.', '문제가 해결되지 않으면 상장폐지로 이어질 수 있어 주의가 필요합니다.'],
+  ['단기과열종목', '며칠 사이 주가가 지나치게 급등해 투기 과열을 식히려고 지정하는 제도입니다.', '지정되면 3거래일간 실시간 거래 대신 30분마다 한 번씩만 체결됩니다.'],
+  ['수급', '주식을 사려는 힘(수요)과 팔려는 힘(공급), 즉 누가 돈을 넣고 빼는지 뜻합니다.', '외국인이나 기관 같은 큰손이 꾸준히 사들이면 수급이 좋다고 합니다.'],
+  ['순매수', '산 금액에서 판 금액을 뺀 결과가 플러스(+)인 상태입니다.', '외국인이 1,500억 사고 500억 팔았다면 +1,000억 순매수입니다.'],
+  ['순매도', '산 금액에서 판 금액을 뺀 결과가 마이너스(-)인 상태입니다.', '외국인이 500억 사고 1,500억 팔았다면 -1,000억 순매도입니다.'],
+  ['외국인', '해외 자금으로 국내 주식에 투자하는 큰손 투자자 그룹입니다.', '대형주와 환율에 민감해 코스피 방향에 큰 영향을 줍니다.'],
+  ['기관', '국내 증권사·자산운용사·보험·연기금 등 전문 금융기관 투자자입니다.', '단기 차익 매매부터 장기 투자까지 자금 규모가 큽니다.'],
+  ['연기금', '국민연금·사학연금처럼 연금 자금을 굴리는 초장기 국내 기관 투자자입니다.', '장이 흔들릴 때 연기금 매수는 든든한 하방 지지 신호로 봅니다.'],
+  ['자사주 매입', '회사가 자기 회사 주식을 시장에서 직접 사들이는 것입니다.', '시장에 풀린 주식이 줄어 주가를 떠받치는 효과가 납니다.'],
+  ['자사주 소각', '회사가 사들인 자기 주식을 아예 없애 전체 주식 수를 줄이는 것입니다.', '남은 1주의 가치가 커져 대표적인 주주환원 호재로 꼽힙니다.'],
+  ['프로그램 매매', '기관·외국인이 컴퓨터 규칙에 따라 수십~수백 종목을 한꺼번에 자동으로 사고파는 매매입니다.', '종목을 하나씩 고르지 않고 바구니째 자동 주문을 내는 방식입니다.'],
+  ['차익거래', '현물 주식과 선물 사이의 가격 차이를 이용해 수익을 노리는 프로그램 매매입니다.', '선물이 주식보다 비싸면 선물을 팔고 주식을 사는 식으로 작동합니다.'],
+  ['비차익거래', '선물과 상관없이 지수 전체 묶음(바스켓)을 방향성을 보고 한꺼번에 사고파는 매매입니다.', '외국인 자금이 한국 시장 전체로 들어오거나 빠질 때 크게 찍힙니다.'],
+  ['순환매', '이미 많이 오른 업종에서 돈이 빠져 덜 오른 다른 업종으로 옮겨 다니며 오르는 흐름입니다.', '반도체가 쉬는 날 철강·2차전지·금융으로 매수세가 번지는 현상입니다.'],
+  ['차익실현', '주가가 올라 이익이 났을 때 수익을 확정하려고 주식을 파는 것입니다.', '호재가 나와도 이미 많이 올랐다면 차익 매물로 주가가 잠깐 눌릴 수 있습니다.'],
+  ['신용잔고', '개인 투자자들이 증권사에서 돈을 빌려 주식을 사 둔 총액(빚투 규모)입니다.', '신용잔고가 너무 빨리 늘면 하락 시 급매물 위험이 커집니다.'],
+  ['반대매매', '빚내서 산 주식이 담보 기준 아래로 떨어질 때 증권사가 강제로 팔아 버리는 것입니다.', '아침 9시 개장 직후 이유 없이 주가가 밀리면 반대매매 물량일 때가 많습니다.'],
+  ['대차잔고', '기관·외국인이 주식을 빌려 가서 아직 갚지 않고 들고 있는 수량입니다.', '공매도를 하려면 먼저 주식을 빌려야 해서 대차잔고 급증을 주시합니다.'],
+  ['공매도', '주식을 빌려서 먼저 팔고, 나중에 싸게 사서 갚아 차익을 내는 하락 베팅 투자입니다.', '10,000원에 빌려 팔고 8,000원에 사서 갚으면 2,000원 이익이 납니다.'],
+  ['공매도 잔고', '공매도로 팔아 놓고 아직 되사서 갚지 않은 누적 주식 수량 또는 비율입니다.', '비율이 높을수록 하락을 예상하는 세력이 많다는 뜻입니다.'],
+  ['상환 소요일', '쌓인 공매도 잔고를 평소 하루 거래량으로 모두 갚는 데 걸리는 일수입니다.', '높을수록 주가 급반등 시 숏커버링 압력이 커집니다.'],
+  ['공매도 과열종목', '하루 사이 공매도가 비정상적으로 몰리고 급락해 다음 날 공매도가 금지된 종목입니다.', '지정되면 하루 동안 해당 종목의 공매도 거래가 막힙니다.'],
+  ['숏커버링', '공매도했던 투자자들이 주가가 오르자 손실을 막으려 급히 주식을 되사는 현상입니다.', '빌린 주식을 갚으려고 너도나도 사들이면 주가가 더 세게 치솟기도 합니다.'],
+  ['코스피', '대기업 중심의 우리나라 대표 주식 시장 지수입니다.', '삼성전자·SK하이닉스·현대차 등이 코스피에 속합니다.'],
+  ['코스닥', 'IT·바이오·2차전지 등 중소·성장주 중심의 국내 주식 시장 지수입니다.', '변동성이 코스피보다 크고 개인 비중이 높은 편입니다.'],
+  ['시장 폭', '전체 종목 중 오른 종목과 내린 종목이 몇 개인지 세어 본 등락 종목수 지표입니다.', '상승 종목이 압도적으로 많으면 대형주 몇 개만 오른 게 아니라 시장 전체가 강하다는 뜻입니다.'],
+  ['선물', '미래의 정해진 날짜에 주가지수를 사고팔기로 미리 약속한 상품으로 24시간 가까이 움직입니다.', '미국 정규장이 닫힌 낮에도 나스닥100 선물로 밤 미장 분위기를 미리 봅니다.'],
+  ['VIX', '미국 S&P500 시장이 앞으로 30일간 얼마나 출렁일지 예상하는 공포지수입니다.', '15 아래면 평온, 20을 넘으면 경계, 30 이상이면 크게 떨고 있다는 신호입니다.'],
+  ['공포·탐욕 지수', '투자자 심리를 0(극단적 공포)~100(극단적 탐욕) 점수로 나타낸 온도계입니다.', '30 이하는 불안 구간, 75 이상은 과열 구간으로 봅니다.'],
+  ['FOMC', '미국 중앙은행(연준)이 1년에 8번 모여 기준금리를 결정하는 회의입니다.', '금리 결정과 의장 발언에 따라 전 세계 주식 시장이 출렁입니다.'],
+  ['긴축', '금리를 올리거나 돈을 조여 물가를 잡는 통화 정책입니다.', '금리 인하가 늦어지거나 오르면 주식 시장엔 보통 부담 요인입니다.'],
+  ['CPI', '일반 소비자가 사는 장바구니·집세·서비스 물가(소비자물가지수)입니다.', '예상보다 높게 나오면 금리 인하 기대가 줄어 주가가 흔들리기 쉽습니다.'],
+  ['PPI', '기업이 공장·도매 단계에서 물건을 만들 때 드는 원가 물가(생산자물가지수)입니다.', '생산자 물가가 오르면 몇 달 뒤 소비자 물가(CPI)로 이어질 수 있습니다.'],
+  ['국고채', '정부가 돈을 빌릴 때 발행하는 채권으로 시장 금리의 기준표가 됩니다.', '미국 10년물 국채 금리가 급등하면 기술주 주가에 부담을 줍니다.'],
+  ['원/달러', '미국 1달러를 사기 위해 필요한 한국 원화 가격(환율)입니다.', '환율이 크게 오르면(원화 약세) 외국인 국내 주식 수급에 부담이 됩니다.'],
+  ['DART 공시', '상장 기업이 계약·실적·유상증자 같은 중요 사실을 금융감독원에 공식 발표하는 시스템입니다.', '루머가 아니라 회사가 법적 책임을 지고 올리는 1차 공식 발표입니다.'],
+  ['잠정실적', '분기 종료 후 회계 감사 전 회사가 먼저 공개하는 매출·영업이익 요약 수치입니다.', '정식 보고서보다 몇 주 빨리 나와 주가가 가장 크게 반응합니다.'],
+  ['컨센서스', '증권사 애널리스트들의 평균 실적 예상치입니다.', '실제 실적이 컨센서스를 크게 웃돌면 어닝 서프라이즈라고 합니다.'],
+  ['목표주가', '증권사 애널리스트가 제시하는 향후 6~12개월 적정 주가입니다.', '절대 가격보다 기존 대비 상향·하향 변화가 주가에 더 중요합니다.'],
+  ['전환사채', '평소엔 채권(빚)이지만 나중에 주식으로 바꿀 수 있는 권리가 붙은 채권(CB)입니다.', '주식으로 바뀌어 풀리면 기존 주주 지분이 묽어져(희석) 부담이 될 수 있습니다.'],
+  ['유상증자', '회사가 새 주식을 발행해 투자자에게 돈을 받고 파는 자금 조달 방법입니다.', '주식 수가 늘어나 기존 주가가 희석되므로 단기 악재로 반응하는 경우가 많습니다.'],
+  ['불성실공시법인', '중요한 사실을 늦게 알리거나 번복해 거래소로부터 벌점·경고를 받은 회사입니다.', '신뢰도 하락과 거래정지 위험이 동반될 수 있습니다.'],
+  ['ATR', '최근 14일간 그 종목이 하루 평균 몇 %씩 출렁였는지 재는 평소 움직임 폭 지표입니다.', '평소 ±1.5% 움직이던 종목이 5% 오르면 ATR의 3배 이상으로 큰 움직임입니다.'],
+  ['RSI', '주가가 최근 과열(70 이상)인지 침체(30 이하)인지 재는 지표입니다.', '주가와 RSI 방향이 엇갈리는 다이버전스는 추세 전환 신호로 참고합니다.'],
+  ['다이버전스', '주가 방향과 보조지표(RSI 등) 방향이 서로 엇갈리는 전환 신호입니다.', '주가는 저점을 낮추는데 RSI는 올라가면 하락 힘이 약해졌다는 신호로 봅니다.'],
+  ['52주 신고가', '최근 1년(52주) 동안 가장 높았던 가격입니다.', '위에 물린 매물이 적어 추세가 이어질 수 있지만 단기 과열도 함께 살핍니다.'],
+  ['상승장악형', '어제 하락 봉을 오늘 큰 상승 봉이 통째로 감싸는 반등 캔들 패턴입니다.', '하락 추세 끝자락에서 거래량이 동반되면 반등 신호로 봅니다.'],
+];
+const _BR_GLOSS_MAP = new Map(_BR_GLOSSARY.map(([k, d, e]) => [k, { k, d, e }]));
+const _BR_GLOSS_KEYS = [..._BR_GLOSS_MAP.keys()].sort((a, b) => b.length - a.length);
+const _BR_GLOSS_RE = new RegExp('(' + _BR_GLOSS_KEYS.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'g');
+
+// HTML 태그 밖의 텍스트에서만 용어 첫 등장 1회씩 점선 밑줄 감싸기
+function _brApplyGloss(html) {
+  const seen = new Set();
+  return String(html || '').replace(/(<[^>]+>)|([^<]+)/g, (m, tag, txt) => {
+    if (tag) return tag;
+    return txt.replace(_BR_GLOSS_RE, (w) => {
+      if (seen.has(w)) return w;
+      seen.add(w);
+      return `<span class="br-gloss" tabindex="0" data-gk="${_brEsc(w)}">${w}</span>`;
+    });
+  });
+}
+
+// ── localStorage 새 키: BRL (오늘 기록, 7일 보관), BRG (용어 밑줄 ON/OFF) ────────
+const _BRL_KEY = 'BRL';
+const _BRG_KEY = 'BRG';
+
+function _brTodayKey() {
+  const d = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Seoul' }));
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function _brNowHm() {
+  const d = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Seoul' }));
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+function _brLoadLogs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(_BRL_KEY) || '{}');
+    return (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  } catch { return {}; }
+}
+function _brSaveLogs(obj) {
+  // 7일 지난 날짜 정리
+  const keys = Object.keys(obj).sort();
+  const cut = new Date(); cut.setDate(cut.getDate() - 7);
+  const cutStr = `${cut.getFullYear()}-${String(cut.getMonth() + 1).padStart(2, '0')}-${String(cut.getDate()).padStart(2, '0')}`;
+  keys.forEach(k => { if (k < cutStr) delete obj[k]; });
+  try { localStorage.setItem(_BRL_KEY, JSON.stringify(obj)); } catch {}
+}
+function _brAppendLog(type, ticker, name, text) {
+  const day = _brTodayKey();
+  const all = _brLoadLogs();
+  const list = Array.isArray(all[day]) ? all[day] : [];
+  const sig = `${type}|${ticker || ''}|${text}`;
+  if (list.some(x => `${x.type}|${x.ticker || ''}|${x.text}` === sig)) return false;
+  list.unshift({ ts: Date.now(), hm: _brNowHm(), type, ticker: ticker || '', name: name || '', text });
+  all[day] = list.slice(0, 100);
+  _brSaveLogs(all);
+  return true;
+}
+function _brTodayLogs() {
+  const all = _brLoadLogs();
+  const list = all[_brTodayKey()];
+  return Array.isArray(list) ? list : [];
+}
+function _brClearTodayLogs() {
+  const all = _brLoadLogs();
+  delete all[_brTodayKey()];
+  _brSaveLogs(all);
+  _brRenderLog();
+}
+
+// ── 브리핑 상태 ────────────────────────────────────────────────────────────────
+const _bf = {
+  subtab: 'overview',
+  scannerLoaded: false,
+  slowTimer: null,
+  liveMode: 'ws', // 'ws' | 'poll'
+  lastUpdateAt: 0,
+  showAllMy: false,
+  showAllAlerts: false,
+  dismissedAlerts: new Set(),
+  indices: [],
+  usStocks: [],
+  krStocks: [],
+  paper: null,
+  dart: [],
+  krDisc: [],
+  digest: null,
+  cond: null,
+  dailySig: null,
+  earnSoon: {},
+  eco: [],
+  reports: [],
+  prevPrice: {},   // ticker -> { price, pct }
+  prevIdx: {},     // name -> { value, pct }
+  flashTickers: {}, // ticker -> 'up' | 'down' | 'neu'
+  flashIdx: {},     // name -> 'up' | 'down' | 'neu'
+  glossOn: true,
+};
+
+const _BR_FALLBACK_KR = ['005930.KS', '000660.KS', '373220.KS', '005380.KS'];
+const _BR_FALLBACK_US = ['NVDA', 'AAPL', 'TSLA', 'MSFT'];
+const _BR_NEG_KW = /(거래정지|관리종목|상장폐지|불성실공시|횡령|배임|유상증자|전환사채|단기과열|투자경고|투자위험|감사의견거절|회생절차|파산)/;
+const _BR_MKT_KW = /(사이드카|서킷브레이커|매매거래정지.*코스피|매매거래정지.*코스닥)/;
+
+// ── 초기화 & DOM 재배치 (index.html 무수정) ────────────────────────────────────
 function initBrief() {
+  _brSetupDom();
+  _brInitGloss();
+  _brBindLegacyControls();
+  _brLoadAll(true);
+  _brStartSlowTimer();
+  _briefInited = true;
+}
+
+function onBriefEnter() {
+  _brStartSlowTimer();
+  _brLoadAll(false);
+}
+
+function stopBriefTimers() {
+  if (_bf.slowTimer) { clearInterval(_bf.slowTimer); _bf.slowTimer = null; }
+}
+
+function _brStartSlowTimer() {
+  stopBriefTimers();
+  // 공시·신호·수급·일정·시황 헤드라인: 3분 간격 갱신 (서버 캐시 사용)
+  _bf.slowTimer = setInterval(() => {
+    if (typeof _currentView !== 'undefined' && _currentView !== 'brief') return;
+    _brLoadSlow();
+  }, 180 * 1000);
+}
+
+function _brSetupDom() {
+  const view = document.getElementById('view-brief');
+  if (!view || document.getElementById('br-now-panel')) return;
+
+  // 1) 상단 작은 탭 글자 정리 (main.js _pageHead가 이미 #page-head 안으로 옮겼을 수 있으므로 전역 조회)
+  const tabOver = document.querySelector('[data-brief-subtab="overview"]');
+  const tabSig  = document.querySelector('[data-brief-subtab="signals"]');
+  if (tabOver) tabOver.textContent = '⚡ 지금 브리핑';
+  if (tabSig)  tabSig.textContent  = '🎯 신호·스캐너';
+
+  // 2) 새 브리핑 컨테이너 생성
+  const nowPanel = document.createElement('div');
+  nowPanel.id = 'br-now-panel';
+  nowPanel.className = 'br-wrap';
+  nowPanel.innerHTML = '<div class="br-card"><div class="br-empty">브리핑을 불러오는 중…</div></div>';
+
+  // 3) 기존 신호·스캐너 래퍼 생성 (기존 11개 스캐너 + 신호 패널 지우지 않고 이 안으로 이동)
+  const scanPanel = document.createElement('div');
+  scanPanel.id = 'br-scanner-panel';
+  scanPanel.style.display = 'none';
+
+  const oldHeader = view.querySelector('.brief-header');
+  const oldVbCard = document.getElementById('voice-briefing-card');
+  const oldVbEmpty = document.getElementById('voice-briefing-empty');
+  const oldOver = document.getElementById('brief-overview-panel');
+  const oldSig  = document.getElementById('brief-signal-panel');
+
+  // 꺼진 음성 브리핑 안내 숨김
+  if (oldVbEmpty) oldVbEmpty.classList.add('br-hidden');
+  if (oldVbCard)  oldVbCard.classList.add('br-hidden');
+
+  // 일간/주간/월간 기간 선택은 스캐너 탭 안 상단으로 이동 (중복 '시장 브리핑' 제목은 CSS로 숨김)
+  if (oldHeader) {
+    const sh = document.createElement('div');
+    sh.className = 'br-scanner-head';
+    sh.appendChild(oldHeader);
+    scanPanel.appendChild(sh);
+  }
+  if (oldSig) {
+    oldSig.style.display = '';
+    scanPanel.appendChild(oldSig);
+  }
+  if (oldOver) {
+    oldOver.style.display = '';
+    oldOver.style.marginTop = '16px';
+    scanPanel.appendChild(oldOver);
+  }
+
+  view.prepend(scanPanel);
+  view.prepend(nowPanel);
+
+  // 4) 작은 탭 전환 이벤트 바인딩
+  document.querySelectorAll('[data-brief-subtab]').forEach(btn => {
+    btn.addEventListener('click', () => _brSwitchSubtab(btn.dataset.briefSubtab));
+  });
+}
+
+function _brSwitchSubtab(sub) {
+  _bf.subtab = sub;
+  document.querySelectorAll('[data-brief-subtab]').forEach(b => {
+    b.classList.toggle('active', b.dataset.briefSubtab === sub);
+  });
+  const nowP = document.getElementById('br-now-panel');
+  const scnP = document.getElementById('br-scanner-panel');
+  if (nowP) nowP.style.display = sub === 'overview' ? '' : 'none';
+  if (scnP) scnP.style.display = sub === 'signals' ? '' : 'none';
+  if (sub === 'signals' && !_bf.scannerLoaded) {
+    _bf.scannerLoaded = true;
+    _brLoadScannerTab();
+  }
+}
+
+function _brBindLegacyControls() {
   document.querySelectorAll('.brief-period-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('.brief-period-btn').forEach(b => b.classList.remove('active'));
@@ -25,53 +300,1137 @@ function initBrief() {
       renderDailySignals(market, _lastDailySignals[market]);
     });
   });
-  document.querySelectorAll('[data-brief-subtab]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('[data-brief-subtab]').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      const sub = btn.dataset.briefSubtab;
-      document.getElementById('brief-overview-panel').style.display = sub === 'overview' ? '' : 'none';
-      document.getElementById('brief-signal-panel').style.display   = sub === 'signals'  ? '' : 'none';
-    });
-  });
+}
+
+function _brLoadScannerTab() {
   loadBrief();
   loadBriefFearGreed();
   loadEconomicCalendar('brief-eco-cal-body');
-  loadDailySignals();
+  if (_bf.dailySig) {
+    _lastDailySignals.us = _bf.dailySig.us;
+    _lastDailySignals.kr = _bf.dailySig.kr;
+    renderDailySignals('us', _bf.dailySig.us);
+    renderDailySignals('kr', _bf.dailySig.kr);
+    _renderHeldTop();
+    const inv = _bf.dailySig.kr_investor_leaders || {};
+    _renderInvestorList('brief-investor-buy',  inv.buy,  15);
+    _renderInvestorList('brief-investor-sell', inv.sell, 15);
+  } else {
+    loadDailySignals();
+  }
   load52wMovers();
   loadEarningsSignals();
   loadVolumeSurges();
   loadCandlePatterns();
   loadRsiDivergence();
   loadVoiceBriefing();
-  _briefInited = true;
 }
 
-/* ── AI 음성 브리핑 (Claude API 대본생성 + Google Cloud TTS 합성) ────────── */
+// ── 데이터 로드 (빠른 시세 + 느린 공시/신호/일정) ──────────────────────────────
+async function _brLoadAll(first) {
+  await Promise.all([_brLoadFast(), _brLoadSlow()]);
+  if (first && typeof _rtSubscribe === 'function') _rtSubscribe();
+}
+
+async function _brLoadFast() {
+  const [indices, us, kr] = await Promise.all([
+    api('/api/indices').catch(() => _bf.indices),
+    (window._scStocks && window._scStocks.length >= 200 ? Promise.resolve(window._scStocks) : api('/api/stocks').catch(() => _bf.usStocks)),
+    (window._krStocks && window._krStocks.length ? Promise.resolve(window._krStocks) : api('/api/kr-stocks').catch(() => _bf.krStocks)),
+  ]);
+  if (Array.isArray(indices) && indices.length) _brUpdateIndices(indices);
+  if (Array.isArray(us) && us.length) { _bf.usStocks = us; if (!window._scStocks || !window._scStocks.length) window._scStocks = us; }
+  if (Array.isArray(kr) && kr.length) { _bf.krStocks = kr; if (!window._krStocks || !window._krStocks.length) window._krStocks = kr; }
+  _bf.lastUpdateAt = Date.now();
+  _brRenderNow();
+}
+
+async function _brLoadSlow() {
+  const [dart, krDisc, digest, cond, sig, earnSoon, eco, reports, paper] = await Promise.all([
+    api('/api/dart-feed?days=2').catch(() => _bf.dart),
+    api('/api/kr-disclosures').catch(() => _bf.krDisc),
+    api('/api/report-digest').catch(() => _bf.digest),
+    api('/api/cond-search').catch(() => _bf.cond),
+    api('/api/daily-signals').catch(() => _bf.dailySig),
+    (window._earnSoon && Object.keys(window._earnSoon).length ? Promise.resolve(window._earnSoon) : api('/api/earnings-soon').catch(() => _bf.earnSoon)),
+    api('/api/economic-calendar?days=10').catch(() => _bf.eco),
+    api('/api/daily-report').catch(() => _bf.reports),
+    (document.body.classList.contains('sv-guest') ? Promise.resolve(null) : api('/api/paper/state').catch(() => _bf.paper)),
+  ]);
+  if (Array.isArray(dart)) _bf.dart = dart;
+  if (Array.isArray(krDisc)) _bf.krDisc = krDisc;
+  if (digest && typeof digest === 'object') _bf.digest = digest;
+  if (cond && typeof cond === 'object') _bf.cond = cond;
+  if (sig && typeof sig === 'object') _bf.dailySig = sig;
+  if (earnSoon && typeof earnSoon === 'object') _bf.earnSoon = earnSoon;
+  if (Array.isArray(eco)) _bf.eco = eco;
+  if (Array.isArray(reports)) _bf.reports = reports;
+  if (paper && typeof paper === 'object') _bf.paper = paper;
+  _bf.lastUpdateAt = Date.now();
+  _brRenderNow();
+}
+
+// ── 실시간 훅 (main.js에서 호출) ──────────────────────────────────────────────
+function _brUpdateIndices(indices) {
+  const flashes = {};
+  (indices || []).forEach(x => {
+    const prev = _bf.prevIdx[x.name];
+    if (prev && (prev.value !== x.value || prev.pct !== x.change_pct)) {
+      flashes[x.name] = (x.value > prev.value) ? 'up' : (x.value < prev.value) ? 'down' : 'neu';
+    }
+    _bf.prevIdx[x.name] = { value: x.value, pct: x.change_pct };
+  });
+  _bf.indices = indices;
+  _bf.flashIdx = flashes;
+}
+
+function briefOnIndices(indices) {
+  if (!Array.isArray(indices) || !indices.length) return;
+  _brUpdateIndices(indices);
+  _bf.lastUpdateAt = Date.now();
+  if (_briefInited && _bf.subtab === 'overview') _brRenderNow();
+}
+
+function briefOnRealtimeQuotes(quotes) {
+  if (!quotes || !Object.keys(quotes).length) return;
+  const flashes = {};
+  const applyList = (list) => {
+    (list || []).forEach(s => {
+      const q = quotes[s.ticker];
+      if (!q) return;
+      const oldP = s.price;
+      Object.assign(s, q);
+      if (oldP != null && s.price != null && oldP !== s.price) {
+        flashes[s.ticker] = s.price > oldP ? 'up' : 'down';
+      }
+    });
+  };
+  applyList(_bf.usStocks);
+  applyList(_bf.krStocks);
+  _bf.flashTickers = flashes;
+  _bf.lastUpdateAt = Date.now();
+  if (_briefInited && _bf.subtab === 'overview') _brRenderNow();
+}
+
+async function briefRefreshLive(usStocks, krStocks) {
+  // stocks_update, kr_stocks_update, 또는 소켓 끊김 30초 폴링에서 호출
+  const flashes = {};
+  const diffTrack = (arr) => {
+    (arr || []).forEach(s => {
+      const prev = _bf.prevPrice[s.ticker];
+      if (prev && prev.price != null && s.price != null && prev.price !== s.price) {
+        flashes[s.ticker] = s.price > prev.price ? 'up' : 'down';
+      }
+      _bf.prevPrice[s.ticker] = { price: s.price, pct: s.change_pct };
+    });
+  };
+  if (Array.isArray(usStocks) && usStocks.length) {
+    diffTrack(usStocks);
+    _bf.usStocks = usStocks;
+  }
+  if (Array.isArray(krStocks) && krStocks.length) {
+    diffTrack(krStocks);
+    _bf.krStocks = krStocks;
+  } else if (!krStocks && _bf.liveMode === 'poll') {
+    // 폴링 모드에서는 국내 시세·지수도 함께 갱신
+    const [kr, idx] = await Promise.all([
+      api('/api/kr-stocks').catch(() => null),
+      api('/api/indices').catch(() => null),
+    ]);
+    if (Array.isArray(kr) && kr.length) { diffTrack(kr); _bf.krStocks = kr; window._krStocks = kr; }
+    if (Array.isArray(idx) && idx.length) _brUpdateIndices(idx);
+  }
+  _bf.flashTickers = flashes;
+  _bf.lastUpdateAt = Date.now();
+  if (_briefInited && _bf.subtab === 'overview') _brRenderNow();
+}
+
+function briefOnSocketStatus(connected) {
+  const next = connected ? 'ws' : 'poll';
+  if (_bf.liveMode !== next) {
+    _bf.liveMode = next;
+    console.info(`[Brief] 실시간 상태 전환: ${connected ? 'WebSocket 실시간' : '연결 끊김 → 30초 폴링'}`);
+  }
+  const pill = document.getElementById('br-live-pill');
+  if (pill) {
+    pill.className = 'br-live-pill ' + (connected ? '' : 'poll');
+    pill.innerHTML = `<span class="br-live-dot"></span>${connected ? '실시간 연결' : '30초 폴링'}`;
+  }
+}
+
+function refreshBriefNow() {
+  if (!_briefInited) return;
+  _brRenderNow();
+  if (typeof _rtSubscribe === 'function') _rtSubscribe();
+}
+
+function briefRtTickers() {
+  const out = [];
+  const pos = (_bf.paper && _bf.paper.positions) || [];
+  pos.forEach(p => {
+    const s = _bf.krStocks.find(x => x.code === p.code);
+    if (s && s.ticker) out.push(s.ticker);
+  });
+  const hasMy = (typeof WL !== 'undefined' && WL.load().length > 0) || (typeof PT !== 'undefined' && PT.tickers().length > 0) || out.length > 0;
+  if (!hasMy) return [..._BR_FALLBACK_KR, ..._BR_FALLBACK_US];
+  return out;
+}
+
+// ── 시간대 판단 (장 전 / 국내 장중 / 장 마감 / 미국 장중) ──────────────────────
+function _brMarketPhase() {
+  const now = new Date();
+  const kst = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Seoul' }));
+  const et  = new Date(now.toLocaleString('en-US', { timeZone: 'America/New_York' }));
+  const kDay = kst.getDay(), kMin = kst.getHours() * 60 + kst.getMinutes();
+  const eDay = et.getDay(),  eMin = et.getHours() * 60 + et.getMinutes();
+
+  const usOpen = (eDay >= 1 && eDay <= 5) && (eMin >= 9 * 60 + 30 && eMin < 16 * 60);
+  if (usOpen) {
+    return {
+      key: 'us_open', label: '🌙 미국 장중',
+      hint: '지금 열리는 미국 보유·관심 종목 중심',
+      idxKeys: ['S&P 500', 'NASDAQ', 'USD/KRW', 'KOSPI'],
+      preferMarket: 'us',
+    };
+  }
+  if (kDay === 0 || kDay === 6) {
+    return {
+      key: 'weekend', label: '📅 휴장 (주말)',
+      hint: '최근 마감 기준 내 종목 정리 · 다음 일정',
+      idxKeys: ['KOSPI', 'KOSDAQ', 'S&P 500', 'USD/KRW'],
+      preferMarket: 'all',
+    };
+  }
+  if (kMin >= 7 * 60 && kMin < 9 * 60) {
+    return {
+      key: 'pre_kr', label: '🌅 국내 장 전',
+      hint: '간밤 미국장 → 내 종목 영향 · 오늘 일정 체크',
+      idxKeys: ['S&P 500', 'NASDAQ', 'PHLX Semi', 'USD/KRW'],
+      preferMarket: 'us',
+    };
+  }
+  if (kMin >= 9 * 60 && kMin < 15 * 60 + 30) {
+    return {
+      key: 'kr_open', label: '🔴 국내 장중',
+      hint: '실시간 내 종목 시세 + 조건검색 신호',
+      idxKeys: ['KOSPI', 'KOSDAQ', 'USD/KRW', 'US Tech 100'],
+      preferMarket: 'kr',
+    };
+  }
+  return {
+    key: 'kr_after', label: '🏁 장 마감',
+    hint: '오늘 내 종목 결과 · 시간외·미국 선물 체크',
+    idxKeys: ['KOSPI', 'KOSDAQ', 'USD/KRW', 'US Tech 100'],
+    preferMarket: 'kr',
+  };
+}
+
+// ── 내 종목 + 데이터 결합 및 점수 엔진 ─────────────────────────────────────────
+function _brStockLookup() {
+  const byTicker = new Map();
+  const byCode = new Map();
+  const byName = new Map();
+  (_bf.krStocks || []).forEach(s => {
+    byTicker.set(s.ticker, { ...s, _isKr: true });
+    if (s.code) byCode.set(s.code, s.ticker);
+    if (s.name) byName.set(s.name, s.ticker);
+  });
+  (_bf.usStocks || []).forEach(s => {
+    byTicker.set(s.ticker, { ...s, _isKr: false });
+  });
+  return { byTicker, byCode, byName };
+}
+
+function _brCollectStocks(lk) {
+  const map = new Map(); // ticker -> { ticker, roles: Set, mainRole }
+  const add = (tk, role) => {
+    if (!tk) return;
+    if (!map.has(tk)) map.set(tk, { ticker: tk, roles: new Set() });
+    map.get(tk).roles.add(role);
+  };
+  if (typeof PT !== 'undefined') PT.tickers().forEach(t => add(t, '보유'));
+  const pos = (_bf.paper && _bf.paper.positions) || [];
+  pos.forEach(p => {
+    const tk = lk.byCode.get(p.code) || (p.code ? p.code + '.KS' : '');
+    if (tk) add(tk, '모의');
+  });
+  if (typeof WL !== 'undefined') WL.load().forEach(t => add(t, '관심'));
+
+  let isDemo = false;
+  if (map.size === 0) {
+    isDemo = true;
+    const fb = [..._BR_FALLBACK_KR, ..._BR_FALLBACK_US].filter(t => lk.byTicker.has(t));
+    if (fb.length) fb.forEach(t => add(t, '대표'));
+    else {
+      (_bf.krStocks || []).slice(0, 4).forEach(s => add(s.ticker, '대표'));
+      (_bf.usStocks || []).slice(0, 4).forEach(s => add(s.ticker, '대표'));
+    }
+  }
+
+  const items = [];
+  for (const [tk, info] of map.entries()) {
+    const s = lk.byTicker.get(tk);
+    if (!s) continue;
+    const mainRole = info.roles.has('보유') ? '보유' : info.roles.has('모의') ? '모의' : info.roles.has('관심') ? '관심' : '대표';
+    items.push({ ...s, _roles: [...info.roles], _role: mainRole });
+  }
+  return { items, isDemo };
+}
+
+function _brBuildEventMaps(lk) {
+  const dartByTk = new Map();
+  (_bf.dart || []).forEach(d => {
+    if (!d.tk) return;
+    if (!dartByTk.has(d.tk)) dartByTk.set(d.tk, []);
+    dartByTk.get(d.tk).push(d);
+  });
+
+  const krDiscByTk = new Map();
+  (_bf.krDisc || []).forEach(d => {
+    const tk = lk.byName.get(d.company || d.type || '');
+    if (!tk) return;
+    if (!krDiscByTk.has(tk)) krDiscByTk.set(tk, []);
+    krDiscByTk.get(tk).push(d);
+  });
+
+  const digestByTk = new Map();
+  ((_bf.digest && _bf.digest.rows) || []).forEach(r => {
+    if (!r.ticker) return;
+    if (!digestByTk.has(r.ticker)) digestByTk.set(r.ticker, []);
+    digestByTk.get(r.ticker).push(r);
+  });
+
+  // 수급 (외국인 순매수/순매도 상위)
+  const flowByTk = new Map();
+  const inv = (_bf.dailySig && _bf.dailySig.kr_investor_leaders) || {};
+  (inv.buy || []).forEach((s, i) => flowByTk.set(s.ticker, { side: 'buy', rank: i + 1, net: s.foreign_net }));
+  (inv.sell || []).forEach((s, i) => flowByTk.set(s.ticker, { side: 'sell', rank: i + 1, net: s.foreign_net }));
+
+  // 조건검색 신호
+  const condByTk = new Map();
+  const allCondHits = [];
+  if (_bf.cond && Array.isArray(_bf.cond.presets)) {
+    const resMap = _bf.cond.results || {};
+    const lastMap = _bf.cond.last_day || {};
+    _bf.cond.presets.forEach(p => {
+      const r = resMap[p.id];
+      const hits = (r && r.hits && r.hits.length) ? r.hits : (lastMap[p.id] && lastMap[p.id].hits) || [];
+      const isLive = !!(r && r.hits && r.hits.length);
+      hits.forEach(h => {
+        const tk = h.ticker || lk.byCode.get(h.code) || (h.code ? h.code + '.KS' : '');
+        const entry = { presetId: p.id, preset: p.alias || p.title, kind: p.kind, ticker: tk, name: h.name, chg: h.chg, hm: h.first_hm, isLive };
+        allCondHits.push(entry);
+        if (tk) {
+          if (!condByTk.has(tk)) condByTk.set(tk, []);
+          condByTk.get(tk).push(entry);
+        }
+      });
+    });
+  }
+
+  // 일봉 기술적 신호 (매수/매도, 거래량, 캔들, RSI)
+  const techByTk = new Map();
+  const addTech = (tk, tag, dir) => {
+    if (!tk) return;
+    if (!techByTk.has(tk)) techByTk.set(tk, []);
+    techByTk.get(tk).push({ tag, dir });
+  };
+  const ds = _bf.dailySig || {};
+  ['us', 'kr'].forEach(mk => {
+    ((ds[mk] && ds[mk].buy) || []).forEach(s => addTech(s.ticker, `${s.term || ''} 매수신호`.trim(), 'up'));
+    ((ds[mk] && ds[mk].sell) || []).forEach(s => addTech(s.ticker, `${s.term || ''} 매도신호`.trim(), 'down'));
+    ((ds.volume_surges && ds.volume_surges[mk]) || []).forEach(s => addTech(s.ticker, `거래량 ×${s.volume_ratio}`, 'up'));
+    ((ds.candle_patterns && ds.candle_patterns[mk] && ds.candle_patterns[mk].bullish) || []).forEach(s => addTech(s.ticker, koPattern(s.pattern), 'up'));
+    ((ds.candle_patterns && ds.candle_patterns[mk] && ds.candle_patterns[mk].bearish) || []).forEach(s => addTech(s.ticker, koPattern(s.pattern), 'down'));
+    ((ds.rsi_divergences && ds.rsi_divergences[mk] && ds.rsi_divergences[mk].bullish) || []).forEach(s => addTech(s.ticker, 'RSI 상승 다이버전스', 'up'));
+    ((ds.rsi_divergences && ds.rsi_divergences[mk] && ds.rsi_divergences[mk].bearish) || []).forEach(s => addTech(s.ticker, 'RSI 하락 다이버전스', 'down'));
+  });
+
+  return { dartByTk, krDiscByTk, digestByTk, flowByTk, condByTk, techByTk, allCondHits };
+}
+
+function _brAnalyzeStocks(items, ev, phase) {
+  const alerts = [];
+  const analyzed = items.map(s => {
+    const pct = Number(s.change_pct || 0);
+    const absPct = Math.abs(pct);
+    // 평소 일평균 변동 근사치 (52주 고저폭 기반, ATR 대용)
+    const rangePct = (s.week52_high && s.week52_low && s.price > 0)
+      ? ((s.week52_high - s.week52_low) / s.price) * 100 : 35;
+    const estVol = Math.max(1.2, Math.min(6.0, rangePct / 14));
+    const relMove = absPct / estVol;
+
+    let score = 0;
+    const reasons = [];   // { label, cls, plain }
+    const icons = [];     // { ico, tip }
+    let hasAlert = false;
+    const addIco = (ico, tip) => {
+      const ex = icons.find(x => x.ico === ico);
+      if (ex) ex.tip += ' / ' + tip;
+      else icons.push({ ico, tip });
+    };
+
+    // 1) 평소 대비 큰 움직임
+    if (relMove >= 2.0 || absPct >= 5.0) {
+      score += Math.min(35, 18 + Math.round(relMove * 5));
+      const lbl = pct >= 0 ? `큰 상승 (평소 ${relMove.toFixed(1)}배)` : `큰 하락 (평소 ${relMove.toFixed(1)}배)`;
+      reasons.push({ label: lbl, cls: pct >= 0 ? 'br-b-up' : 'br-b-down', plain: pct >= 0 ? '평소보다 크게 올랐어요' : '평소보다 크게 떨어졌어요' });
+      if (pct <= -5.0 || (pct <= -4.0 && relMove >= 2.4)) {
+        hasAlert = true;
+        alerts.push({
+          id: `drop:${s.ticker}`,
+          kind: '급락',
+          ticker: s.ticker,
+          name: _brDispName(s),
+          role: s._role,
+          text: `${_brDispName(s)}(${s._role}) ${pct.toFixed(2)}% 급락 · 평소 변동폭 대비 ${relMove.toFixed(1)}배`,
+        });
+      }
+    } else if (absPct >= 2.5) {
+      score += Math.min(18, Math.round(absPct * 3.5));
+      reasons.push({ label: pct >= 0 ? '강세 흐름' : '약세 흐름', cls: pct >= 0 ? 'br-b-up' : 'br-b-down', plain: pct >= 0 ? '오름세가 두드러졌어요' : '내림세가 두드러졌어요' });
+    } else {
+      score += absPct * 1.8;
+    }
+
+    // 2) 오늘 공시 · 증권사 목표가 변경
+    const darts = ev.dartByTk.get(s.ticker) || [];
+    const kdiscs = ev.krDiscByTk.get(s.ticker) || [];
+    const digs = ev.digestByTk.get(s.ticker) || [];
+    const negDart = darts.find(d => d.tone === 'neg' || _BR_NEG_KW.test(d.title || ''));
+    const negKrx  = kdiscs.find(d => _BR_NEG_KW.test(d.title || ''));
+    if (negDart || negKrx) {
+      score += 30;
+      hasAlert = true;
+      const ttl = (negDart || negKrx).title;
+      reasons.push({ label: '악재 DART 공시', cls: 'br-b-red', plain: '주의해야 할 회사 발표가 올라왔어요' });
+      addIco('🔔', `악재 공시: ${ttl}`);
+      alerts.push({
+        id: `disc:${s.ticker}:${ttl.slice(0, 20)}`,
+        kind: '악재 공시',
+        ticker: s.ticker,
+        name: _brDispName(s),
+        role: s._role,
+        text: `${_brDispName(s)}(${s._role}) 공시 — ${ttl.slice(0, 48)}`,
+      });
+    } else if (darts.length || kdiscs.length) {
+      score += 18;
+      const topD = darts[0] || kdiscs[0];
+      const isPos = topD.tone === 'pos';
+      const ttl = String(topD.title || '');
+      const easyDisc = isPos ? '좋은 회사 소식이 발표됐어요'
+        : /(임원|주요주주|최대주주|주식등의대량보유)/.test(ttl) ? '주요 주주 지분 변동 소식이 올라왔어요'
+        : '새 회사 공식 발표가 올라왔어요';
+      reasons.push({ label: isPos ? '호재 공시' : '최근 공시', cls: isPos ? 'br-b-ok' : 'br-b-pv', plain: easyDisc });
+      addIco('🔔', `공시: ${ttl}`);
+    }
+
+    const tgtChg = digs.find(r => r.chg === 'up' || r.chg === 'down' || (r.opinion && r.prev_opinion && r.opinion !== r.prev_opinion));
+    if (tgtChg) {
+      score += 22;
+      const up = tgtChg.chg === 'up';
+      const lbl = tgtChg.chg === 'up' ? '목표주가 상향' : tgtChg.chg === 'down' ? '목표주가 하향' : '증권사 의견변경';
+      reasons.push({ label: lbl, cls: up ? 'br-b-up' : 'br-b-down', plain: `증권사가 목표 가격을 ${up ? '올렸어요' : '낮췄어요'}` });
+      addIco('🔔', `${tgtChg.broker}: ${lbl}`);
+    } else if (digs.length) {
+      score += 10;
+      addIco('🔔', `오늘 증권사 리포트 ${digs.length}건`);
+    }
+
+    // 3) 수급 (외국인·기관 순위 진입)
+    const fl = ev.flowByTk.get(s.ticker);
+    if (fl) {
+      score += 20;
+      const lbl = fl.side === 'buy' ? `외국인 순매수 ${fl.rank}위` : `외국인 순매도 ${fl.rank}위`;
+      reasons.push({ label: lbl, cls: fl.side === 'buy' ? 'br-b-up' : 'br-b-down', plain: fl.side === 'buy' ? '외국인 큰손이 많이 샀어요' : '외국인 큰손이 많이 팔았어요' });
+      addIco('💰', lbl);
+    }
+
+    // 4) 2일 안 일정 (실적 발표)
+    const earn = (_bf.earnSoon || {})[s.ticker];
+    if (earn && earn.days <= 2) {
+      score += 20;
+      const dLbl = earn.days === 0 ? '오늘 실적 발표' : `D-${earn.days} 실적`;
+      reasons.push({ label: dLbl, cls: 'br-b-warn', plain: earn.days === 0 ? '오늘 실적 발표가 예정돼 있어요' : `${earn.days}일 뒤 실적 발표가 있어요` });
+      addIco('📅', `${earn.date} 실적 발표`);
+    } else if (earn && earn.days <= 7) {
+      addIco('📅', `D-${earn.days} (${earn.date}) 실적`);
+    }
+
+    // 5) 조건검색 신호 & 기술적 신호
+    const conds = ev.condByTk.get(s.ticker) || [];
+    const techs = ev.techByTk.get(s.ticker) || [];
+    if (conds.length) {
+      score += 20;
+      reasons.push({ label: `조건검색: ${conds[0].preset}`, cls: 'br-b-ok', plain: `조건검색(${conds[0].preset})에 잡혔어요` });
+      addIco('🎯', `조건검색: ${conds.map(c => c.preset).join(', ')}`);
+    }
+    if (techs.length) {
+      score += 14;
+      const t0 = techs[0];
+      reasons.push({ label: t0.tag, cls: t0.dir === 'up' ? 'br-b-ok' : 'br-b-down', plain: t0.dir === 'up' ? '차트에서 오름 신호가 떴어요' : '차트에서 주의 신호가 떴어요' });
+      addIco('🎯', techs.map(t => t.tag).join(', '));
+    }
+
+    if (hasAlert) icons.unshift({ ico: '⚠', tip: '급락 또는 악재 공시 경보' });
+
+    // 보유/모의 가산 + 현재 장 시간대 시장 가산
+    if (s._role === '보유' || s._role === '모의') score += 5;
+    if ((phase.preferMarket === 'kr' && s._isKr) || (phase.preferMarket === 'us' && !s._isKr)) score += 6;
+
+    // 이유 한 줄 요약
+    const whyParts = reasons.slice(0, 2).map(r => r.plain);
+    const whyText = whyParts.length
+      ? whyParts.join(' · ')
+      : `${s._role} 종목 중 변동폭(${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)이 눈에 띄어 올라왔어요`;
+
+    return { ...s, _pct: pct, _estVol: estVol, _relMove: relMove, _score: score, _reasons: reasons, _icons: icons, _why: whyText, _hasAlert: hasAlert };
+  });
+
+  // 시장 경보 (사이드카/서킷브레이커/지수 급락)
+  const mktDisc = (_bf.krDisc || []).find(d => _BR_MKT_KW.test(d.title || ''));
+  if (mktDisc) {
+    alerts.unshift({
+      id: `mkt:${mktDisc.title.slice(0, 24)}`,
+      kind: '시장 경보',
+      ticker: '',
+      name: '시장 전체',
+      role: '시장',
+      text: `시장 경보: ${mktDisc.title}`,
+    });
+  }
+  ['KOSPI', 'KOSDAQ'].forEach(nm => {
+    const idx = (_bf.indices || []).find(x => x.name === nm);
+    if (idx && idx.change_pct <= -4.5) {
+      alerts.unshift({
+        id: `mkt_idx:${nm}`,
+        kind: '시장 급락',
+        ticker: '',
+        name: nm,
+        role: '시장',
+        text: `${koIndex(nm)} ${idx.change_pct.toFixed(2)}% 급락 — 사이드카·변동성 주의`,
+      });
+    }
+  });
+
+  // 오늘 기록(BRL) 자동 축적
+  let logged = false;
+  alerts.forEach(a => {
+    if (_brAppendLog('alert', a.ticker, a.name, a.text)) logged = true;
+  });
+  analyzed.forEach(s => {
+    const nm = _brDispName(s);
+    if (s._reasons.some(r => r.label.startsWith('조건검색'))) {
+      const r = s._reasons.find(x => x.label.startsWith('조건검색'));
+      if (_brAppendLog('signal', s.ticker, nm, `${nm} ${r.label} (${s._pct >= 0 ? '+' : ''}${s._pct.toFixed(2)}%)`)) logged = true;
+    }
+    if (Math.abs(s._pct) >= 5.0) {
+      if (_brAppendLog('move', s.ticker, nm, `${nm} ${s._pct >= 0 ? '+' : ''}${s._pct.toFixed(2)}% 큰 움직임`)) logged = true;
+    }
+  });
+
+  analyzed.sort((a, b) => (b._score - a._score) || (Math.abs(b._pct) - Math.abs(a._pct)));
+  return { analyzed, alerts, logged };
+}
+
+function _brDispName(s) {
+  if (!s) return '';
+  if (s._isKr || isKrTicker(s.ticker)) return s.name || s.code || s.ticker;
+  return (s.name_ko || shortEnName(s.name) || s.ticker);
+}
+
+function _brFmtPrice(s) {
+  if (s.price == null) return '—';
+  return s._isKr ? fmtKrw(s.price) : fmt$(s.price);
+}
+
+function _brRoleBadge(role) {
+  if (role === '보유') return '<span class="br-badge br-b-own">보유</span>';
+  if (role === '모의') return '<span class="br-badge br-b-ok">모의</span>';
+  if (role === '관심') return '<span class="br-badge br-b-pv">관심</span>';
+  return '<span class="br-badge br-b-muted">대표</span>';
+}
+
+// ── 규칙 기반 쉬운 말 1~2문장 생성 (전문 용어 0개) ────────────────────────────
+function _brBuildPlainSentence(analyzed, isDemo, phase, alerts) {
+  if (!analyzed.length) {
+    return '시세 데이터를 불러오고 있어요. 관심종목을 등록하면 내 종목 기준으로 바로 요약해 드립니다.';
+  }
+  const n = analyzed.length;
+  const up = analyzed.filter(s => s._pct > 0).length;
+  const dn = analyzed.filter(s => s._pct < 0).length;
+  const avg = analyzed.reduce((acc, s) => acc + s._pct, 0) / n;
+  const who = isDemo ? '주요 대표 종목' : '내 종목';
+  const timeLead = phase.key === 'pre_kr' ? '간밤 기준 '
+    : phase.key === 'kr_open' ? '지금 '
+    : phase.key === 'us_open' ? '지금 미국장에서 '
+    : '오늘 ';
+
+  let s1;
+  if (up === n) s1 = `${timeLead}${who} ${n}개가 모두 오르고 있어요(평균 <b class="up">+${avg.toFixed(2)}%</b>).`;
+  else if (dn === n) s1 = `${timeLead}${who} ${n}개가 모두 내리고 있어요(평균 <b class="down">${avg.toFixed(2)}%</b>).`;
+  else {
+    const cls = avg > 0 ? 'up' : avg < 0 ? 'down' : '';
+    const avgTxt = `${avg >= 0 ? '+' : ''}${avg.toFixed(2)}%`;
+    s1 = `${timeLead}${who} ${n}개 중 <b class="up">${up}개 오르고</b> <b class="down">${dn}개 내렸어요</b>(평균 <b class="${cls}">${avgTxt}</b>).`;
+  }
+
+  // 가장 크게 움직인 종목 1개 + 쉬운 이유
+  const byMove = [...analyzed].sort((a, b) => Math.abs(b._pct) - Math.abs(a._pct));
+  const top = byMove[0];
+  let s2 = '';
+  if (top) {
+    const nm = _brEsc(_brDispName(top));
+    const cls = top._pct >= 0 ? 'up' : 'down';
+    const pctStr = `${top._pct >= 0 ? '+' : ''}${top._pct.toFixed(2)}%`;
+    const dirWord = top._pct >= 0 ? '가장 크게 오른' : '가장 크게 내린';
+    const easyReason = (top._reasons.find(r => !r.label.includes('흐름')) || top._reasons[0])?.plain;
+    if (easyReason) {
+      s2 = ` ${dirWord} 종목은 <b>${nm}</b>(<b class="${cls}">${pctStr}</b>)이고, ${_brEsc(easyReason)}.`;
+    } else {
+      s2 = ` ${dirWord} 종목은 <b>${nm}</b>(<b class="${cls}">${pctStr}</b>)입니다.`;
+    }
+  }
+  return s1 + s2;
+}
+
+// ── 전체 새 브리핑 렌더 ────────────────────────────────────────────────────────
+function _brRenderNow() {
+  const root = document.getElementById('br-now-panel');
+  if (!root) return;
+
+  const lk = _brStockLookup();
+  const phase = _brMarketPhase();
+  const { items, isDemo } = _brCollectStocks(lk);
+  const ev = _brBuildEventMaps(lk);
+  const { analyzed, alerts } = _brAnalyzeStocks(items, ev, phase);
+
+  const visibleAlerts = alerts.filter(a => !_bf.dismissedAlerts.has(a.id));
+  const tsStr = _bf.lastUpdateAt
+    ? new Date(_bf.lastUpdateAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    : '—';
+
+  // 상단 얇은 컨트롤 바
+  const barHtml = `
+    <div class="br-bar">
+      <div class="br-bar-l">
+        <span id="br-live-pill" class="br-live-pill ${_bf.liveMode === 'poll' ? 'poll' : ''}">
+          <span class="br-live-dot"></span>${_bf.liveMode === 'poll' ? '30초 폴링' : '실시간 연결'}
+        </span>
+        <span class="br-ts">갱신 ${tsStr}</span>
+      </div>
+      <div class="br-bar-r">
+        <button type="button" class="br-btn ${_bf.glossOn ? 'on' : ''}" id="br-gloss-toggle" onclick="_brToggleGloss()">📖 용어 밑줄 ${_bf.glossOn ? 'ON' : 'OFF'}</button>
+        <button type="button" class="br-btn" onclick="_brOpenGlossModal()">용어집 ${_BR_GLOSSARY.length}</button>
+      </div>
+    </div>`;
+
+  // 0. 경보 한 줄 (있을 때만, 없으면 아예 렌더 안 함 = 0px)
+  let alertHtml = '';
+  if (visibleAlerts.length) {
+    const a0 = visibleAlerts[0];
+    const rest = visibleAlerts.slice(1);
+    const clickTk = a0.ticker ? ` onclick="_brOpenStock('${_brEsc(a0.ticker)}')"` : '';
+    alertHtml = `
+      <div class="br-alert" id="br-sec-alert">
+        <div class="br-alert-main">
+          <span class="br-alert-pill">⚠ ${_brEsc(a0.kind)}</span>
+          <span class="br-alert-txt"><b${clickTk}>${_brEsc(a0.name)}</b> ${_brEsc(a0.text.replace(a0.name, '').trim())}</span>
+        </div>
+        <div class="br-alert-act">
+          ${rest.length ? `<button type="button" class="br-alert-more" onclick="_brToggleMoreAlerts()">+${rest.length}건</button>` : ''}
+          <button type="button" class="br-alert-x" title="경보 닫기" aria-label="경보 닫기" onclick="_brDismissAlerts()">×</button>
+        </div>
+        ${rest.length && _bf.showAllAlerts ? `<div class="br-alert-list">${rest.map(a => `
+          <div>• <b${a.ticker ? ` onclick="_brOpenStock('${_brEsc(a.ticker)}')" style="cursor:pointer;text-decoration:underline"` : ''}>${_brEsc(a.name)}</b> ${_brEsc(a.text.replace(a.name, '').trim())}</div>`).join('')}</div>` : ''}
+      </div>`;
+  }
+
+  // 1. ⏱ 지금 (시간대별 강조 + 핵심 지수 4개 + 내 종목 요약)
+  const idxMap = new Map((_bf.indices || []).map(x => [x.name, x]));
+  const idxCards = phase.idxKeys.map(k => {
+    const x = idxMap.get(k);
+    const label = typeof koIndex === 'function' ? koIndex(k) : k;
+    const sym = (typeof _INDEX_SYMBOL !== 'undefined' && _INDEX_SYMBOL[k]) || '';
+    const fl = _bf.flashIdx[k] ? ` br-flash-${_bf.flashIdx[k]}` : '';
+    if (!x) return `<div class="br-idx-box"><div class="br-idx-nm">${_brEsc(label)}</div><div class="br-idx-val">—</div><div class="br-idx-pct flat">—</div></div>`;
+    const pct = Number(x.change_pct || 0);
+    const cls = pct > 0 ? 'up' : pct < 0 ? 'down' : 'flat';
+    const valStr = Number(x.value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return `
+      <div class="br-idx-box${fl}"${sym ? ` onclick="navigateToChart('${sym}')"` : ''}>
+        <div class="br-idx-nm">${_brEsc(label)}</div>
+        <div class="br-idx-val">${valStr}</div>
+        <div class="br-idx-pct ${cls}">${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%</div>
+      </div>`;
+  }).join('');
+
+  const upCnt = analyzed.filter(s => s._pct > 0).length;
+  const dnCnt = analyzed.filter(s => s._pct < 0).length;
+  const avgPct = analyzed.length ? analyzed.reduce((a, b) => a + b._pct, 0) / analyzed.length : 0;
+  const avgCls = avgPct > 0 ? 'up' : avgPct < 0 ? 'down' : 'flat';
+  const myStripHtml = isDemo
+    ? `<div class="br-my-strip">
+         <span>대표 종목 <b>${analyzed.length}개</b> 중 <b class="up">${upCnt}개 상승</b> · 평균 <b class="${avgCls}">${avgPct >= 0 ? '+' : ''}${avgPct.toFixed(2)}%</b></span>
+         <span class="br-empty-guide">관심종목이 비어 있어요 <a class="br-link" onclick="switchView('screener')">종목 추가 →</a></span>
+       </div>`
+    : `<div class="br-my-strip">
+         <span>내 종목 <b>${analyzed.length}개</b> 중 <b class="up">${upCnt}개 상승</b>${dnCnt ? ` · <b class="down">${dnCnt}개 하락</b>` : ''} · 평균 <b class="${avgCls}">${avgPct >= 0 ? '+' : ''}${avgPct.toFixed(2)}%</b></span>
+         <a class="br-link" onclick="switchView('watchlist')">관심종목 관리 →</a>
+       </div>`;
+
+  const sec1Html = `
+    <section class="br-card br-now-card" id="br-sec-now">
+      <div class="br-phase-row">
+        <span class="br-phase-badge">⏱ 지금 · ${phase.label}</span>
+        <span class="br-phase-hint">${phase.hint}</span>
+      </div>
+      <div class="br-idx-grid">${idxCards}</div>
+      ${myStripHtml}
+    </section>`;
+
+  // 2. 🗣 한 줄로 (쉬운 말 1~2문장, 용어 없이)
+  const plainTxt = _brBuildPlainSentence(analyzed, isDemo, phase, visibleAlerts);
+  const sec2Html = `
+    <section class="br-plain" id="br-sec-plain">
+      <div class="br-plain-hd">🗣 한 줄로 <span class="br-badge br-b-pv">${isDemo ? '대표 종목 기준' : '내 종목 기준'} · 쉬운 말</span></div>
+      <div class="br-plain-txt">${plainTxt}</div>
+    </section>`;
+
+  // 3. ⭐ 나에게 중요한 것 3
+  const top3 = analyzed.slice(0, 3);
+  const top3Html = top3.length ? top3.map((s, i) => {
+    const cls = s._pct > 0 ? 'up' : s._pct < 0 ? 'down' : 'flat';
+    const fl = _bf.flashTickers[s.ticker] ? ` br-flash-${_bf.flashTickers[s.ticker]}` : '';
+    const badges = s._reasons.length
+      ? s._reasons.slice(0, 3).map(r => `<span class="br-badge ${r.cls}">${_brApplyGloss(_brEsc(r.label))}</span>`).join('')
+      : `<span class="br-badge br-b-muted">${s._role} 주요 변동</span>`;
+    return `
+      <div class="br-top-item${fl}" onclick="_brOpenStock('${_brEsc(s.ticker)}')">
+        <div class="br-top-hd">
+          <div class="br-top-l">
+            <span class="br-rank">${i + 1}</span>
+            <span class="br-nm">${_brEsc(_brDispName(s))}</span>
+            ${_brRoleBadge(s._role)}
+          </div>
+          <div class="br-px">
+            ${_brFmtPrice(s)}${typeof sessTagHtml === 'function' ? sessTagHtml(s) : ''}
+            <small class="${cls}">${s._pct >= 0 ? '+' : ''}${s._pct.toFixed(2)}%</small>
+          </div>
+        </div>
+        <div class="br-reasons">${badges}</div>
+        <div class="br-why">${_brApplyGloss(_brEsc(s._why))}</div>
+      </div>`;
+  }).join('') : '<div class="br-empty">표시할 종목이 없습니다.</div>';
+
+  const sec3Html = `
+    <section class="br-card" id="br-sec-top3">
+      <div class="br-sec-hd">
+        <div class="br-sec-t">⭐ 나에게 중요한 것 3 <span class="br-sec-sub">${isDemo ? '대표 종목 기준' : '보유·모의·관심 자동 선별'}</span></div>
+      </div>
+      <div class="br-top-list">${top3Html}</div>
+    </section>`;
+
+  // 4. 📋 내 종목 한눈에
+  const mySorted = [...analyzed].sort((a, b) => Math.abs(b._pct) - Math.abs(a._pct));
+  const limit = _bf.showAllMy ? mySorted.length : 6;
+  const shownMy = mySorted.slice(0, limit);
+  const myRowsHtml = shownMy.length ? shownMy.map(s => {
+    const cls = s._pct > 0 ? 'up' : s._pct < 0 ? 'down' : 'flat';
+    const fl = _bf.flashTickers[s.ticker] ? ` br-flash-${_bf.flashTickers[s.ticker]}` : '';
+    const icos = s._icons.slice(0, 4).map(x => `<span class="br-ico-tag" title="${_brEsc(x.tip)}">${x.ico}</span>`).join('');
+    const roleCls = s._role === '보유' ? 'br-b-own' : s._role === '모의' ? 'br-b-ok' : s._role === '관심' ? 'br-b-pv' : 'br-b-muted';
+    return `
+      <div class="br-my-row${fl}" onclick="_brOpenStock('${_brEsc(s.ticker)}')">
+        <div class="br-my-nm-w">
+          <span class="br-my-src ${roleCls}">${s._role}</span>
+          <span class="br-my-nm">${_brEsc(_brDispName(s))}</span>
+        </div>
+        <div class="br-my-icos">${icos}</div>
+        <div class="br-my-px">
+          <span class="br-my-p">${_brFmtPrice(s)}</span>
+          <span class="br-my-c ${cls}">${s._pct >= 0 ? '+' : ''}${s._pct.toFixed(2)}%</span>
+        </div>
+      </div>`;
+  }).join('') : '<div class="br-empty">표시할 종목이 없습니다.</div>';
+
+  const moreBtn = mySorted.length > 6
+    ? `<button type="button" class="br-more-btn" onclick="_brToggleShowAllMy()">${_bf.showAllMy ? '접기 ▴' : `나머지 ${mySorted.length - 6}개 더 보기 ▾`}</button>`
+    : '';
+
+  const sec4Html = `
+    <section class="br-card" id="br-sec-mystocks">
+      <div class="br-sec-hd">
+        <div class="br-sec-t">📋 ${isDemo ? '대표 종목 한눈에' : '내 종목 한눈에'} <span class="br-sec-sub">${mySorted.length}종목 · 누르면 상세 팝업</span></div>
+        <a class="br-link" onclick="switchView('${isDemo ? 'screener' : 'watchlist'}')">${isDemo ? '관심 추가 →' : '전체 보기 →'}</a>
+      </div>
+      <div class="br-my-list">${myRowsHtml}</div>
+      ${moreBtn}
+    </section>`;
+
+  // 5. 📅 오늘·내일 (내 종목 실적 + 중요 경제지표만)
+  const myTkSet = new Set(analyzed.map(s => s.ticker));
+  const schRows = [];
+  // 내 종목 실적 (0~2일)
+  Object.entries(_bf.earnSoon || {}).forEach(([tk, e]) => {
+    if (!e || e.days > 2) return;
+    if (myTkSet.has(tk)) {
+      const st = lk.byTicker.get(tk);
+      const nm = st ? _brDispName(st) : tk;
+      const when = e.days === 0 ? '오늘' : e.days === 1 ? '내일' : '모레';
+      const tm = typeof koEarnTime === 'function' ? koEarnTime(e.time) : (e.time || '');
+      schRows.push({
+        sort: e.days * 10,
+        cls: 'mine',
+        dt: `${e.date.slice(5)} (${when})`,
+        txt: `${nm}(${tk}) 실적 발표${tm ? ' · ' + tm : ''}`,
+        badge: '<span class="br-badge br-b-pv">내 종목 실적</span>',
+        ticker: tk,
+      });
+    }
+  });
+  // 중요 경제지표만 (오늘·내일 우선, 또는 high 중요도 최대 4건)
+  (_bf.eco || [])
+    .filter(e => e.is_today || e.is_tomorrow || e.days_until <= 2 || e.importance === 'high')
+    .slice(0, 5)
+    .forEach(e => {
+      const when = e.is_today ? '오늘' : e.is_tomorrow ? '내일' : `D-${e.days_until}`;
+      const nm = typeof koEcoEvent === 'function' ? koEcoEvent(e.event) : e.event;
+      schRows.push({
+        sort: (e.days_until ?? 9) * 10 + 1,
+        cls: e.importance === 'high' ? 'hi' : '',
+        dt: `${String(e.date || '').slice(5)} (${when})`,
+        txt: `🇺🇸 ${nm}`,
+        badge: e.importance === 'high' ? '<span class="br-badge br-b-red">중요</span>' : '<span class="br-badge br-b-muted">경제지표</span>',
+        ticker: '',
+      });
+    });
+  schRows.sort((a, b) => a.sort - b.sort);
+
+  const sec5Html = `
+    <section class="br-card" id="br-sec-schedule">
+      <div class="br-sec-hd">
+        <div class="br-sec-t">📅 오늘·내일 <span class="br-sec-sub">내 종목 실적 + 중요 경제지표</span></div>
+        <a class="br-link" onclick="switchView('earnings')">실적발표 탭 →</a>
+      </div>
+      <div class="br-sch-list">
+        ${schRows.length ? schRows.slice(0, 6).map(r => `
+          <div class="br-sch-row ${r.cls}"${r.ticker ? ` onclick="_brOpenStock('${_brEsc(r.ticker)}')" style="cursor:pointer"` : ''}>
+            <div class="br-sch-l">
+              <span class="br-sch-dt">${_brEsc(r.dt)}</span>
+              <span class="br-sch-txt">${_brApplyGloss(_brEsc(r.txt))}</span>
+            </div>
+            ${r.badge}
+          </div>`).join('') : '<div class="br-empty">오늘·내일 예정된 내 종목 실적이나 중요 경제지표가 없어요.</div>'}
+      </div>
+    </section>`;
+
+  // 6. 🎯 오늘 잡힌 신호 (내 종목 먼저 + 그 외 개수 + 조건검색 탭 링크)
+  const mySigItems = [];
+  analyzed.forEach(s => {
+    const cs = ev.condByTk.get(s.ticker) || [];
+    const ts = ev.techByTk.get(s.ticker) || [];
+    cs.forEach(c => mySigItems.push({ ticker: s.ticker, name: _brDispName(s), tag: `조건: ${c.preset}`, cls: 'br-b-ok', pct: s._pct, mine: true }));
+    ts.slice(0, 1).forEach(t => mySigItems.push({ ticker: s.ticker, name: _brDispName(s), tag: t.tag, cls: t.dir === 'up' ? 'br-b-up' : 'br-b-down', pct: s._pct, mine: true }));
+  });
+  // 내 종목 신호가 적으면 조건검색 상위 2건 보충 표시
+  const otherCondCount = ev.allCondHits.filter(h => !myTkSet.has(h.ticker)).length;
+  const ds = _bf.dailySig || {};
+  const buyCnt = ((ds.us && ds.us.buy) || []).length + ((ds.kr && ds.kr.buy) || []).length;
+  const sellCnt = ((ds.us && ds.us.sell) || []).length + ((ds.kr && ds.kr.sell) || []).length;
+  const displaySigs = mySigItems.slice(0, 5);
+  if (!displaySigs.length && ev.allCondHits.length) {
+    ev.allCondHits.slice(0, 3).forEach(h => {
+      displaySigs.push({ ticker: h.ticker, name: h.name, tag: h.preset, cls: 'br-b-muted', pct: h.chg ?? 0, mine: false });
+    });
+  }
+
+  const sec6Html = `
+    <section class="br-card" id="br-sec-signals">
+      <div class="br-sec-hd">
+        <div class="br-sec-t">🎯 오늘 잡힌 신호 <span class="br-sec-sub">내 종목 우선</span></div>
+        <a class="br-link" onclick="_brOpenCond()">조건검색 탭 →</a>
+      </div>
+      <div class="br-sig-list">
+        ${displaySigs.length ? displaySigs.map(x => {
+          const c = x.pct > 0 ? 'up' : x.pct < 0 ? 'down' : 'flat';
+          return `
+            <div class="br-sig-row ${x.mine ? 'mine' : ''}" onclick="_brOpenStock('${_brEsc(x.ticker)}')">
+              <div class="br-sig-l">
+                ${x.mine ? `<span class="br-badge ${isDemo ? 'br-b-muted' : 'br-b-pv'}">${isDemo ? '대표' : '내 종목'}</span>` : ''}
+                <span class="br-sig-nm">${_brEsc(x.name)}</span>
+                <span class="br-badge ${x.cls}">${_brApplyGloss(_brEsc(x.tag))}</span>
+              </div>
+              <span class="br-my-c ${c}">${x.pct >= 0 ? '+' : ''}${Number(x.pct || 0).toFixed(2)}%</span>
+            </div>`;
+        }).join('') : '<div class="br-empty">오늘 내 종목에서 잡힌 조건검색·차트 신호가 아직 없어요.</div>'}
+      </div>
+      <div class="br-sig-sum">
+        <span>그 외 시장: 조건검색 <b>${otherCondCount}건</b> · 일봉 매수 <b class="up">${buyCnt}</b> / 매도 <b class="down">${sellCnt}</b></span>
+        <a class="br-link" onclick="_brSwitchSubtab('signals')">신호·스캐너 보기 →</a>
+      </div>
+    </section>`;
+
+  // 7. 📰 시황 한 줄 (최신 일일 시황 헤드라인 + 전문 보기)
+  const latestRep = (_bf.reports || [])[0];
+  const sec7Html = latestRep ? `
+    <section class="br-rep-bar" id="br-sec-report">
+      <div class="br-rep-main">
+        <span class="br-badge br-b-pv">📰 ${_brEsc(latestRep.title || '최신 시황')}</span>
+        <span class="br-rep-h">${_brApplyGloss(_brEsc(latestRep.headline || '최신 시황 리포트를 확인해 보세요.'))}</span>
+      </div>
+      <a class="br-link" onclick="openDailyReport('${_brEsc(latestRep.id)}')">전문 보기 →</a>
+    </section>` : `
+    <section class="br-rep-bar" id="br-sec-report">
+      <div class="br-rep-main">
+        <span class="br-badge br-b-muted">📰 시황 한 줄</span>
+        <span class="br-rep-h" style="color:var(--muted)">최신 일일 시황 리포트가 아직 없습니다.</span>
+      </div>
+      <a class="br-link" onclick="openDailyReport()">시황 탭 →</a>
+    </section>`;
+
+  // 맨 아래 접힌 칸: 오늘 기록 N건 (BRL, 7일 보관)
+  const logs = _brTodayLogs();
+  const prevLogOpen = !!document.getElementById('br-log-details')?.open;
+  const logHtml = `
+    <details class="br-log-box" id="br-log-details"${prevLogOpen ? ' open' : ''}>
+      <summary><span>📜 오늘 기록 <b id="br-log-cnt">${logs.length}건</b> <span class="br-sec-sub">(경보·신호·공시·큰 움직임 · 7일 보관)</span></span></summary>
+      <div class="br-log-body" id="br-log-body">${_brRenderLogBody(logs)}</div>
+    </details>`;
+
+  root.innerHTML = `
+    ${barHtml}
+    ${alertHtml}
+    ${sec1Html}
+    ${sec2Html}
+    <div class="br-grid-2">
+      ${sec3Html}
+      ${sec4Html}
+    </div>
+    <div class="br-grid-2">
+      ${sec5Html}
+      ${sec6Html}
+    </div>
+    ${sec7Html}
+    ${logHtml}
+  `;
+
+  // 깜빡임 플래그는 1회 렌더 뒤 초기화
+  _bf.flashTickers = {};
+  _bf.flashIdx = {};
+}
+
+function _brRenderLogBody(logs) {
+  if (!logs.length) {
+    return '<div class="br-empty">오늘 아직 쌓인 내 종목 기록이 없어요. 경보·신호·큰 움직임이 생기면 자동으로 쌓입니다.</div>';
+  }
+  const typeBadge = t => t === 'alert' ? '<span class="br-badge br-b-red">경보</span>'
+    : t === 'signal' ? '<span class="br-badge br-b-ok">신호</span>'
+    : t === 'disc' ? '<span class="br-badge br-b-pv">공시</span>'
+    : '<span class="br-badge br-b-warn">변동</span>';
+  return `
+    <div class="br-log-list">
+      ${logs.map(x => `
+        <div class="br-log-item">
+          <span class="br-log-tm">${_brEsc(x.hm)}</span>
+          ${typeBadge(x.type)}
+          <span class="br-log-txt">${_brEsc(x.text)}</span>
+        </div>`).join('')}
+    </div>
+    <div class="br-log-foot">
+      <span>이 기기 브라우저(BRL)에 최근 7일간 자동 저장</span>
+      <button type="button" class="br-btn" onclick="_brClearTodayLogs()">오늘 기록 비우기</button>
+    </div>`;
+}
+
+function _brRenderLog() {
+  const logs = _brTodayLogs();
+  const cnt = document.getElementById('br-log-cnt');
+  const body = document.getElementById('br-log-body');
+  if (cnt) cnt.textContent = `${logs.length}건`;
+  if (body) body.innerHTML = _brRenderLogBody(logs);
+}
+
+// ── UI 인터랙션 헬퍼 ───────────────────────────────────────────────────────────
+function _brToggleShowAllMy() {
+  _bf.showAllMy = !_bf.showAllMy;
+  _brRenderNow();
+}
+function _brToggleMoreAlerts() {
+  _bf.showAllAlerts = !_bf.showAllAlerts;
+  _brRenderNow();
+}
+function _brDismissAlerts() {
+  const lk = _brStockLookup();
+  const { items } = _brCollectStocks(lk);
+  const { alerts } = _brAnalyzeStocks(items, _brBuildEventMaps(lk), _brMarketPhase());
+  alerts.forEach(a => _bf.dismissedAlerts.add(a.id));
+  _brRenderNow();
+}
+
+async function _brOpenStock(ticker) {
+  if (!ticker) return;
+  const isKr = isKrTicker(ticker);
+  if (isKr) {
+    if ((!window._krStocks || !window._krStocks.length) && _bf.krStocks.length) window._krStocks = _bf.krStocks;
+    if (typeof openKrStockModal === 'function' && window._krStocks && window._krStocks.some(x => x.ticker === ticker)) {
+      openKrStockModal(ticker);
+      return;
+    }
+  } else {
+    if ((!window._scStocks || !window._scStocks.length) && _bf.usStocks.length) window._scStocks = _bf.usStocks;
+    if (typeof openStockModal === 'function' && window._scStocks && window._scStocks.some(x => x.ticker === ticker)) {
+      openStockModal(ticker);
+      return;
+    }
+  }
+  if (typeof navigateToChart === 'function') navigateToChart(ticker);
+}
+
+function _brOpenCond() {
+  if (typeof toggleCondDock === 'function' && window.innerWidth > 760) {
+    toggleCondDock(true);
+  } else if (typeof switchView === 'function') {
+    switchView('cond');
+  }
+}
+
+// ── 초보자 용어 점선 밑줄 팝오버 & 용어집 모달 ────────────────────────────────
+let _brGlossInited = false;
+function _brInitGloss() {
+  if (_brGlossInited) return;
+  _brGlossInited = true;
+  try { _bf.glossOn = localStorage.getItem(_BRG_KEY) !== '0'; } catch { _bf.glossOn = true; }
+  document.body.classList.toggle('br-no-gloss', !_bf.glossOn);
+
+  // 팝오버 요소 1회 생성
+  let pop = document.getElementById('br-gloss-pop');
+  if (!pop) {
+    pop = document.createElement('div');
+    pop.id = 'br-gloss-pop';
+    pop.setAttribute('role', 'tooltip');
+    document.body.appendChild(pop);
+  }
+
+  const showPop = (el) => {
+    if (!_bf.glossOn || !el) return;
+    const item = _BR_GLOSS_MAP.get(el.dataset.gk);
+    if (!item) return;
+    pop.innerHTML = `<b>${_brEsc(item.k)}</b>${_brEsc(item.d)}<div class="gp-ex">💡 ${_brEsc(item.e)}</div>`;
+    pop.style.display = 'block';
+    const r = el.getBoundingClientRect();
+    const pw = pop.offsetWidth || 270, ph = pop.offsetHeight || 110;
+    const left = Math.max(12, Math.min(window.innerWidth - pw - 12, r.left));
+    const top = (r.bottom + 8 + ph > window.innerHeight - 12) ? Math.max(12, r.top - ph - 8) : (r.bottom + 8);
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+  };
+  const hidePop = () => { pop.style.display = 'none'; };
+
+  document.addEventListener('mouseover', e => {
+    const g = e.target.closest?.('.br-gloss');
+    if (g) showPop(g);
+  });
+  document.addEventListener('mouseout', e => {
+    if (e.target.closest?.('.br-gloss')) hidePop();
+  });
+  document.addEventListener('click', e => {
+    const g = e.target.closest?.('.br-gloss');
+    if (g && _bf.glossOn) {
+      e.stopPropagation();
+      showPop(g);
+      return;
+    }
+    if (!e.target.closest?.('#br-gloss-pop')) hidePop();
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { hidePop(); _brCloseGlossModal(); }
+  });
+}
+
+function _brToggleGloss() {
+  _bf.glossOn = !_bf.glossOn;
+  try { localStorage.setItem(_BRG_KEY, _bf.glossOn ? '1' : '0'); } catch {}
+  document.body.classList.toggle('br-no-gloss', !_bf.glossOn);
+  const btn = document.getElementById('br-gloss-toggle');
+  if (btn) {
+    btn.classList.toggle('on', _bf.glossOn);
+    btn.textContent = `📖 용어 밑줄 ${_bf.glossOn ? 'ON' : 'OFF'}`;
+  }
+}
+
+function _brOpenGlossModal() {
+  let m = document.getElementById('br-gloss-modal');
+  if (!m) {
+    m = document.createElement('div');
+    m.id = 'br-gloss-modal';
+    m.innerHTML = `
+      <div class="br-gm-card">
+        <div class="br-gm-hd">
+          <b>📖 초보자 금융 용어집 (${_BR_GLOSSARY.length}개)</b>
+          <button type="button" class="br-btn" onclick="_brCloseGlossModal()">닫기 ✕</button>
+        </div>
+        <input type="search" id="br-gm-q" class="br-gm-search" placeholder="용어 검색 (예: 수급, 공매도, FOMC, 갭 상승…)" oninput="_brFilterGloss(this.value)">
+        <div class="br-gm-list" id="br-gm-list"></div>
+      </div>`;
+    m.addEventListener('click', e => { if (e.target === m) _brCloseGlossModal(); });
+    document.body.appendChild(m);
+  }
+  const inp = document.getElementById('br-gm-q');
+  if (inp) inp.value = '';
+  _brFilterGloss('');
+  m.classList.add('open');
+}
+
+function _brCloseGlossModal() {
+  const m = document.getElementById('br-gloss-modal');
+  if (m) m.classList.remove('open');
+}
+
+function _brFilterGloss(q) {
+  const list = document.getElementById('br-gm-list');
+  if (!list) return;
+  const kw = String(q || '').trim().toLowerCase();
+  const rows = kw
+    ? _BR_GLOSSARY.filter(([k, d, e]) => (k + ' ' + d + ' ' + e).toLowerCase().includes(kw))
+    : _BR_GLOSSARY;
+  list.innerHTML = rows.length ? rows.map(([k, d, e]) => `
+    <div class="br-gm-item">
+      <div class="br-gm-k">${_brEsc(k)}</div>
+      <div class="br-gm-d">${_brEsc(d)}</div>
+      <div class="br-gm-e">💡 ${_brEsc(e)}</div>
+    </div>`).join('') : '<div class="br-empty">검색 결과가 없습니다.</div>';
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   기존 [🎯 신호·스캐너] 탭 기능 보존 (지우지 않고 유지)
+   ═══════════════════════════════════════════════════════════════ */
 
 let _vbTurns = [];
 let _vbIndex = 0;
 let _vbAudio = null;
 let _vbPlaying = false;
 let _vbSpeed = 1;
-let _vbDurations = [];   // 발화별 실제 길이(초), loadedmetadata로 채워짐
-let _vbAvgDuration = 6;  // 아직 안 채워진 발화의 근사치(초)
+let _vbDurations = [];
+let _vbAvgDuration = 6;
 
 async function loadVoiceBriefing() {
   try {
     const data = await api('/api/voice-briefing');
     const card  = document.getElementById('voice-briefing-card');
     const empty = document.getElementById('voice-briefing-empty');
+    if (!card || !empty) return;
+    // 꺼져 있거나 대본이 없으면 첫 화면·스캐너 탭 모두 숨김 유지
     if (!data.turns || !data.turns.length) {
-      card.style.display = 'none';
-      empty.style.display = '';
-      if (data.disabled) empty.textContent = '🔇 AI 음성 브리핑이 꺼져 있습니다';
+      card.classList.add('br-hidden');
+      empty.classList.add('br-hidden');
       return;
     }
     _vbTurns = data.turns;
     _vbDurations = new Array(_vbTurns.length).fill(null);
+    card.classList.remove('br-hidden');
     card.style.display = '';
-    empty.style.display = 'none';
+    empty.classList.add('br-hidden');
     _renderVbScript();
     _initVbControls();
     _vbPreloadDurations();
@@ -101,11 +1460,12 @@ function _vbTotalDuration() {
   return _vbDurations.reduce((sum, d) => sum + (d != null ? d : _vbAvgDuration), 0);
 }
 
+let _vbControlsInited = false;
 function _initVbControls() {
   if (_vbControlsInited) return;
   _vbControlsInited = true;
 
-  document.getElementById('vb-play-btn').addEventListener('click', _toggleVbPlay);
+  document.getElementById('vb-play-btn')?.addEventListener('click', _toggleVbPlay);
 
   document.querySelectorAll('.vb-speed-btn').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -116,21 +1476,23 @@ function _initVbControls() {
     });
   });
 
-  document.getElementById('vb-script-toggle').addEventListener('click', () => {
+  document.getElementById('vb-script-toggle')?.addEventListener('click', () => {
     const panel = document.getElementById('vb-script-panel');
+    if (!panel) return;
     const open = panel.style.display === 'none';
     panel.style.display = open ? '' : 'none';
-    document.getElementById('vb-script-toggle').textContent = open ? '대본 숨기기 ▴' : '대본 보기 ▾';
+    const tg = document.getElementById('vb-script-toggle');
+    if (tg) tg.textContent = open ? '대본 숨기기 ▴' : '대본 보기 ▾';
   });
 }
-let _vbControlsInited = false;
 
 function _renderVbScript() {
   const panel = document.getElementById('vb-script-panel');
+  if (!panel) return;
   panel.innerHTML = _vbTurns.map((t, i) => `
     <div class="vb-turn ${t.speaker}" data-idx="${i}">
       <span class="vb-turn-speaker">${t.speaker === 'host' ? '수아' : '재윤'}</span>
-      <span class="vb-turn-text">${_escHtml(t.text)}</span>
+      <span class="vb-turn-text">${_brEsc(t.text)}</span>
     </div>`).join('');
 }
 
@@ -147,7 +1509,8 @@ function _vbPlayFrom(idx) {
   if (idx >= _vbTurns.length) {
     _vbSetPlaying(false);
     _vbIndex = 0;
-    document.getElementById('vb-progress-fill').style.width = '0%';
+    const pf = document.getElementById('vb-progress-fill');
+    if (pf) pf.style.width = '0%';
     return;
   }
   _vbIndex = idx;
@@ -163,17 +1526,20 @@ function _vbPlayFrom(idx) {
 
 function _vbSetPlaying(playing) {
   _vbPlaying = playing;
-  document.getElementById('vb-play-btn').textContent = playing ? '⏸' : '▶';
+  const b = document.getElementById('vb-play-btn');
+  if (b) b.textContent = playing ? '⏸' : '▶';
 }
 
 function _vbUpdateProgress() {
   if (!_vbAudio) return;
   const elapsed = _vbElapsedBefore(_vbIndex) + _vbAudio.currentTime;
   const total = _vbTotalDuration() || 1;
-  document.getElementById('vb-progress-fill').style.width = `${Math.min(100, elapsed / total * 100)}%`;
+  const pf = document.getElementById('vb-progress-fill');
+  if (pf) pf.style.width = `${Math.min(100, elapsed / total * 100)}%`;
   const totalSec = Math.round(elapsed);
   const m = Math.floor(totalSec / 60), s = totalSec % 60;
-  document.getElementById('vb-time').textContent = `${m}:${String(s).padStart(2, '0')}`;
+  const tm = document.getElementById('vb-time');
+  if (tm) tm.textContent = `${m}:${String(s).padStart(2, '0')}`;
 }
 
 function _vbHighlightTurn(idx) {
@@ -304,6 +1670,7 @@ function render52wMovers(market, data) {
 async function loadDailySignals() {
   try {
     const data = await api('/api/daily-signals');
+    _bf.dailySig = data;
     _lastDailySignals.us = data.us;
     _lastDailySignals.kr = data.kr;
     renderDailySignals('us', data.us);
@@ -315,7 +1682,6 @@ async function loadDailySignals() {
   } catch {}
 }
 
-// 11번: 국내 외국인 수급 상위 (foreign_net 단위: 주)
 function _fmtForeignNet(n) {
   const v = n || 0;
   const abs = Math.abs(v);
@@ -365,7 +1731,7 @@ function _renderHeldTop() {
     </div>`).join('');
 }
 
-function _fmtSignalPct(pct, isKr) {
+function _fmtSignalPct(pct) {
   const v = pct || 0;
   const cls = v >= 0 ? 'up' : 'down';
   return `<span class="brief-signal-pct ${cls}">${v >= 0 ? '+' : ''}${v.toFixed(2)}%</span>`;
@@ -419,22 +1785,16 @@ function _fgCls(rating) {
 function renderBriefFearGreed(data) {
   if (!data || data.score == null) return;
   const { score, rating, prev_close, prev_1w, prev_1m, prev_1y } = data;
-
-  // 바늘 회전
   const deg = (score / 100 * 180) - 90;
   requestAnimationFrame(() => {
     const n = document.getElementById('brief-fg-needle');
     if (n) n.style.transform = `translateX(-50%) rotate(${deg}deg)`;
   });
-
-  // 점수 + 등급
   const scoreEl  = document.getElementById('brief-fg-score');
   const ratingEl = document.getElementById('brief-fg-rating');
   const rCls = _fgCls(rating);
   if (scoreEl)  { scoreEl.textContent = score;  scoreEl.className  = 'fg-score-big '    + rCls; }
   if (ratingEl) { ratingEl.textContent = koFg(rating); ratingEl.className = 'fg-rating-label ' + rCls; }
-
-  // 과거 비교
   const histEl = document.getElementById('brief-fg-history');
   if (!histEl) return;
   const rows = [
@@ -456,51 +1816,47 @@ function renderBriefFearGreed(data) {
 async function loadBrief() {
   const el = document.getElementById('brief-stories');
   if (el) el.innerHTML = '<div class="brief-loading">불러오는 중…</div>';
-
   try {
     const data = await api('/api/brief?period=' + _briefPeriod);
     renderBrief(data);
-  } catch (e) {
+  } catch {
     if (el) el.innerHTML = '<div class="brief-loading">불러오지 못했습니다.</div>';
   }
 }
 
 function renderBrief(data) {
-  // ─ Mood bar
   const m = data.mood || {};
-  document.getElementById('brief-mood-label').textContent = m.label ? koMood(m.label) : '—';
-  document.getElementById('brief-bar-pos').style.width  = (m.positive || 0) + '%';
-  document.getElementById('brief-bar-neut').style.width = (m.neutral  || 0) + '%';
-  document.getElementById('brief-bar-neg').style.width  = (m.negative || 0) + '%';
-  document.getElementById('brief-pct-pos').textContent  = (m.positive || 0) + '% 강세';
-  document.getElementById('brief-pct-neut').textContent = (m.neutral  || 0) + '% 중립';
-  document.getElementById('brief-pct-neg').textContent  = (m.negative || 0) + '% 약세';
-  document.getElementById('brief-item-count').textContent =
-    `${data.total_items}건 (뉴스 ${data.news_count} · 리포트 ${data.report_count})`;
-  document.getElementById('brief-updated').textContent =
-    new Date().toLocaleTimeString('ko-KR');
+  const setTxt = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v; };
+  const setW   = (id, v) => { const e = document.getElementById(id); if (e) e.style.width = v; };
+  setTxt('brief-mood-label', m.label ? koMood(m.label) : '—');
+  setW('brief-bar-pos',  (m.positive || 0) + '%');
+  setW('brief-bar-neut', (m.neutral  || 0) + '%');
+  setW('brief-bar-neg',  (m.negative || 0) + '%');
+  setTxt('brief-pct-pos',  (m.positive || 0) + '% 강세');
+  setTxt('brief-pct-neut', (m.neutral  || 0) + '% 중립');
+  setTxt('brief-pct-neg',  (m.negative || 0) + '% 약세');
+  setTxt('brief-item-count', `${data.total_items}건 (뉴스 ${data.news_count} · 리포트 ${data.report_count})`);
+  setTxt('brief-updated', new Date().toLocaleTimeString('ko-KR'));
 
-  // ─ Most Mentioned Tickers
   const tickerWrap = document.getElementById('brief-tickers');
-  if (!data.top_tickers || !data.top_tickers.length) {
-    tickerWrap.innerHTML = '<span class="brief-empty">데이터가 없습니다.</span>';
-  } else {
-    tickerWrap.innerHTML = data.top_tickers.map(t =>
-      `<span class="brief-ticker-tag" onclick="navigateToChart('${t.ticker}')">
-         ${t.ticker} <span class="brief-ticker-count">${t.count}</span>
-       </span>`
-    ).join('');
+  if (tickerWrap) {
+    if (!data.top_tickers || !data.top_tickers.length) {
+      tickerWrap.innerHTML = '<span class="brief-empty">데이터가 없습니다.</span>';
+    } else {
+      tickerWrap.innerHTML = data.top_tickers.map(t =>
+        `<span class="brief-ticker-tag" onclick="navigateToChart('${t.ticker}')">
+           ${t.ticker} <span class="brief-ticker-count">${t.count}</span>
+         </span>`
+      ).join('');
+    }
   }
-
-  // ─ Top Stories
   renderBriefStories('brief-stories', data.top_stories);
-
-  // ─ Report Highlights
   renderBriefStories('brief-reports', data.report_highlights);
 }
 
 function renderBriefStories(elId, items) {
   const el = document.getElementById(elId);
+  if (!el) return;
   if (!items || !items.length) {
     el.innerHTML = '<div class="brief-empty">이 기간에 해당하는 항목이 없습니다.</div>';
     return;
