@@ -158,7 +158,7 @@ class Paper:
                 side TEXT, otype TEXT, price INTEGER, qty INTEGER, filled INTEGER DEFAULT 0, avg_fill REAL,
                 session TEXT, status TEXT, reason TEXT, day TEXT);
             CREATE TABLE IF NOT EXISTS fills (id INTEGER PRIMARY KEY, round_id INTEGER, order_id INTEGER, ts REAL, code TEXT,
-                name TEXT, side TEXT, price INTEGER, qty INTEGER, fee INTEGER, tax INTEGER, pnl INTEGER);
+                name TEXT, side TEXT, price INTEGER, qty INTEGER, fee INTEGER, tax INTEGER, pnl INTEGER, trade_at REAL);
             CREATE TABLE IF NOT EXISTS equity (round_id INTEGER, ts REAL, value INTEGER);
             CREATE INDEX IF NOT EXISTS ix_orders_open ON orders (status, code);
             CREATE INDEX IF NOT EXISTS ix_fills_round ON fills (round_id, ts);
@@ -166,6 +166,10 @@ class Paper:
             """)
             try:
                 con.execute("ALTER TABLE orders ADD COLUMN nxt INTEGER DEFAULT 0")   # 통합 주문용: 넥스트레이드 거래 종목인지
+            except sqlite3.OperationalError:
+                pass
+            try:
+                con.execute("ALTER TABLE fills ADD COLUMN trade_at REAL")            # 실제 KIS 체결 시각(초, 없으면 NULL)
             except sqlite3.OperationalError:
                 pass
             con.commit()
@@ -377,7 +381,7 @@ class Paper:
             return {r[0] for r in con.execute("SELECT DISTINCT code FROM orders WHERE status='open'")}
 
     # ── 체결 ─────────────────────────────────────────────────────────────
-    def _fill_order(self, oid: int, price: int, qty: int) -> dict | None:
+    def _fill_order(self, oid: int, price: int, qty: int, at: float | None = None) -> dict | None:
         """주문 oid를 price에 qty만큼 체결 (현금·잔고·손익 반영). 체결 행 반환."""
         with self._lock, closing(self._db()) as con:
             o = con.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
@@ -421,13 +425,13 @@ class Paper:
             con.execute("UPDATE orders SET filled=?, avg_fill=?, status=? WHERE id=?",
                         (filled, avg_fill, "filled" if filled >= o["qty"] else "open", oid))
             ts = time.time()
-            cur = con.execute("INSERT INTO fills (round_id, order_id, ts, code, name, side, price, qty, fee, tax, pnl)"
-                              " VALUES (?,?,?,?,?,?,?,?,?,?,?)", (r["id"], oid, ts, o["code"], o["name"], o["side"], price, qty, fee, tax, pnl))
+            cur = con.execute("INSERT INTO fills (round_id, order_id, ts, code, name, side, price, qty, fee, tax, pnl, trade_at)"
+                              " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (r["id"], oid, ts, o["code"], o["name"], o["side"], price, qty, fee, tax, pnl, at))
             self.last_price.setdefault(o["code"], price)   # 평가는 실제 마지막 체결가로 (내 체결가로 덮지 않음)
             r2 = con.execute("SELECT * FROM rounds WHERE id=?", (r["id"],)).fetchone()
             con.execute("INSERT INTO equity VALUES (?,?,?)", (r["id"], ts, self._equity(con, r2)))
             con.commit()
-            fill = {"id": cur.lastrowid, "order_id": oid, "ts": ts, "code": o["code"], "name": o["name"], "side": o["side"],
+            fill = {"id": cur.lastrowid, "order_id": oid, "ts": ts, "trade_at": at, "code": o["code"], "name": o["name"], "side": o["side"],
                     "price": price, "qty": qty, "fee": fee, "tax": tax, "pnl": pnl, "done": filled >= o["qty"]}
         if self.on_fill:
             try:
@@ -508,15 +512,15 @@ class Paper:
             elif kind == "cont" and k == "cont" and s and s[4] == venue and lim is not None and not self._hold_for_auction(o, now):
                 # 지정가보다 유리한 가격에 체결이 났으면 내 주문도 그 가격(=지정가)에 다 체결, 같은 가격이면 그 수량만큼
                 if (o["side"] == "buy" and price < lim) or (o["side"] == "sell" and price > lim):
-                    f = self._fill_order(o["id"], lim, left)
+                    f = self._fill_order(o["id"], lim, left, at=at)
                 elif price == lim:
-                    f = self._fill_order(o["id"], lim, min(left, max(1, int(vol))))
+                    f = self._fill_order(o["id"], lim, min(left, max(1, int(vol))), at=at)
                 else:
                     f = None
             elif kind == "open" and k == "auc_open" and ok:
-                f = self._fill_order(o["id"], price, left)
+                f = self._fill_order(o["id"], price, left, at=at)
             elif kind == "close" and k == "auc_close" and ok:
-                f = self._fill_order(o["id"], price, left)
+                f = self._fill_order(o["id"], price, left, at=at)
             else:
                 f = None
             if f:

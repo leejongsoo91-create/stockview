@@ -2654,6 +2654,7 @@ _pp_q: dict[str, dict] = {}          # 종목 → {book, trade, ticks(deque), ve
 _PP_WS = os.environ.get("STOCKVIEW_KIS_WS", "").strip() == "1"
 _pp_rt = None
 _pp_seen: dict[tuple, tuple] = {}     # (종목, 거래소) → (체결 계산에 마지막으로 쓴 체결 HHMMSS, 그 초에 쓴 건수) — 같은 체결 두 번 안 쓰기
+_pp_gap = {"day": "", "count": 0}     # 조회 빈틈 하루 횟수(메모리)
 
 
 def _pp_emit(event, data):
@@ -2780,7 +2781,16 @@ def _pp_feed_trades(code: str, venue: str) -> None:
         return
     PAPER.mark(code, rows[0][1])
     key = (code, venue)
-    lh, ln = _pp_seen.get(key) or ((now - timedelta(seconds=60)).strftime("%H%M%S"), 0)   # 처음 보면 최근 1분만
+    prev = _pp_seen.get(key)
+    lh, ln = prev or ((now - timedelta(seconds=60)).strftime("%H%M%S"), 0)   # 처음 보면 최근 1분만
+    first = min(r[0] for r in rows)
+    if prev and first > lh and PAPER.open_orders(code):
+        with _pp_lock:
+            today = now.strftime("%Y-%m-%d")
+            if _pp_gap["day"] != today:
+                _pp_gap["day"], _pp_gap["count"] = today, 0
+            _pp_gap["count"] += 1
+        log.info(f"모의 조회 빈틈 {code} {venue} 지난 {lh} → 이번 가장 오래된 {first}")
     newest = rows[0][0]
     _pp_seen[key] = (newest, sum(1 for r in rows if r[0] == newest)) if newest != lh else (lh, max(ln, sum(1 for r in rows if r[0] == lh)))
     day0 = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()

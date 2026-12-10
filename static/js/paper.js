@@ -423,6 +423,9 @@ function _ppRenderAcct() {
   document.querySelectorAll('#pp-acct-tabs button').forEach(b => { b.classList.toggle('on', b.dataset.tab === _pp.tab); b.querySelector('small').textContent = cnt[b.dataset.tab] || ''; });
   const sname = id => id === 'auto' ? '통합 (자동)' : ((st.all_sessions || []).find(s => s.id === id) || {}).name || id;
   const tm = ts => new Date(ts * 1000).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const md = ts => { const d = new Date(ts * 1000); return `${d.getMonth() + 1}. ${d.getDate()}.`; };
+  const hms = ts => { const d = new Date(ts * 1000); return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':'); };
+  const fillTm = f => f.trade_at != null ? `${md(f.trade_at)} 체결 ${hms(f.trade_at)} <small>(처리 ${hms(f.ts)})</small>` : tm(f.ts);
   if (_pp.tab === 'pos') {
     body.innerHTML = cnt.pos ? `<table class="pp-tbl"><thead><tr><th>종목</th><th class="num">보유</th><th class="num">평균 단가</th><th class="num">현재가</th><th class="num">평가 금액</th><th class="num">손익</th><th class="num">수익률</th><th></th></tr></thead><tbody>
       ${st.positions.map(p => `<tr data-code="${p.code}" data-name="${_escHtml(p.name)}"><td><a href="#" data-pick>${_escHtml(p.name)}</a> <small>${p.code}</small></td><td class="num">${p.qty.toLocaleString()}</td>
@@ -436,7 +439,7 @@ function _ppRenderAcct() {
         <td><button type="button" class="pp-mini" data-cancel="${o.id}">취소</button></td></tr>`).join('')}</tbody></table>` : '<div class="pp-muted pp-pad">체결을 기다리는 주문이 없어요</div>';
   } else {
     body.innerHTML = cnt.fills ? `<table class="pp-tbl"><thead><tr><th>시각</th><th>종목</th><th>구분</th><th class="num">체결가</th><th class="num">수량</th><th class="num">수수료+세금</th><th class="num">실현 손익</th></tr></thead><tbody>
-      ${st.fills.map(f => `<tr><td>${tm(f.ts)}</td><td>${_escHtml(f.name)}</td><td class="${f.side === 'buy' ? 'up' : 'down'}">${f.side === 'buy' ? '매수' : '매도'}</td>
+      ${st.fills.map(f => `<tr><td>${fillTm(f)}</td><td>${_escHtml(f.name)}</td><td class="${f.side === 'buy' ? 'up' : 'down'}">${f.side === 'buy' ? '매수' : '매도'}</td>
         <td class="num">${_ppW(f.price)}</td><td class="num">${f.qty.toLocaleString()}</td><td class="num">${_ppW(f.fee + f.tax)}</td>
         <td class="num ${_ppCls(f.pnl)}">${f.pnl == null ? '' : _ppSigned(f.pnl)}</td></tr>`).join('')}</tbody></table>` : '<div class="pp-muted pp-pad">이번 회차 체결 내역이 없어요</div>';
   }
