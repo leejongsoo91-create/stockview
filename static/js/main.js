@@ -3124,6 +3124,11 @@ function initSocketIO() {
     } catch {}
   });
 
+  // DART 공시 갱신 Push (내 종목 5분 간격, 12-10)
+  socket.on('dart_update', () => {
+    if (_currentView === 'brief' && typeof briefOnDartUpdate === 'function') briefOnDartUpdate();
+  });
+
   return socket;
 }
 
