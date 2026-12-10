@@ -1757,6 +1757,7 @@ _scheduler.add_job(refresh_news,            "interval", minutes=10, id="news")
 _scheduler.add_job(refresh_broker_research, "interval", minutes=15, id="broker_research")   # 평일 07~22시 15분, 그 밖 1시간 (11-24)
 _scheduler.add_job(refresh_report_lists,    "interval", minutes=30, id="report_lists")      # 네이버 리서치·한경, 평일 30분·그 밖 3시간 (11-24)
 _scheduler.add_job(lambda: refresh_dart(),  "interval", minutes=30, id="dart")
+_scheduler.add_job(lambda: refresh_dart_mine(), "interval", minutes=5, id="dart_mine")   # 내 종목 장중 공시 5분 간격 (12-10)
 _scheduler.add_job(lambda: refresh_finra_short(), "interval", hours=3, id="finra_short")   # FINRA 일별 공매도, 새 파일만 (11-25)              # DART 국내 공시·잠정실적, 평일 30분·그 밖 3시간 (11-25)
 _scheduler.add_job(refresh_kr_market_news,  "interval", minutes=10, id="kr_market_news")
 _scheduler.add_job(refresh_reports,         "interval", minutes=15, id="reports")
@@ -2245,6 +2246,55 @@ def _us_analyst(t: str) -> dict:
 # ── 국내 공시·잠정실적 수집 (DART, 11-25) — 평일 07~20시 30분마다(그 밖 3시간) ─────────────────
 _dart_last = 0.0
 _DART_TONE_KO = {"pos": "호재", "neg": "악재", "neu": "중립", "earn": "실적"}
+_DART_MINE_MAX = 40
+_dart_mine_lock = threading.Lock()
+
+
+def _dart_have_rcept(days: int = 10) -> set[str]:
+    from zoneinfo import ZoneInfo
+    since = (datetime.now(ZoneInfo("Asia/Seoul")) - timedelta(days=days)).strftime("%Y-%m-%d")
+    try:
+        with _na_lock, closing(_na_db()) as con:
+            return {r[0] for r in con.execute("SELECT rcept_no FROM dart WHERE day >= ?", (since,))}
+    except sqlite3.Error:
+        return set()
+
+
+def _dart_save_items(items: list[dict], code2tk: dict[str, str], have: set[str], max_prelim: int = 30) -> tuple[int, int]:
+    """DART 공시 목록을 분류(df.dart_classify)해 dart·events 표에 저장. (저장 건수, 잠정실적 본문 파싱 건수) 반환."""
+    rows, parsed = [], 0
+    for x in items:
+        rno = x.get("rcept_no")
+        code = (x.get("code") or "").strip()
+        if not rno or rno in have or not code:
+            continue
+        tk = code2tk.get(code)
+        if not tk:
+            continue
+        title = x.get("title") or ""
+        kind, tone = df.dart_classify(title)
+        if not kind:
+            continue
+        data = {}
+        if kind == "prelim" and "정정" not in title and parsed < max_prelim:
+            data = df.parse_dart_prelim(rno); parsed += 1
+            if data and not data.get("period"):
+                data["period"] = df.dart_quarter_of(x["day"])
+            time.sleep(0.2)
+        rows.append((rno, x["day"], tk, x["corp"], title, kind, tone, json.dumps(data, ensure_ascii=False)))
+        have.add(rno)
+    if not rows:
+        return 0, 0
+    try:
+        with _na_lock, closing(_na_db()) as con:
+            con.executemany("INSERT OR IGNORE INTO dart VALUES (?,?,?,?,?,?,?,?)", rows)
+            con.executemany("INSERT OR REPLACE INTO events VALUES (?,?,?,?)",
+                            [("kr_" + r[5], r[2], r[1], r[7]) for r in rows if r[5] in ("prelim", "buyback", "rights", "cb", "contract")])
+            con.commit()
+    except sqlite3.Error as e:
+        log.warning(f"DART 저장 실패: {e}")
+        return 0, parsed
+    return len(rows), parsed
 
 
 def refresh_dart(force: bool = False):
@@ -2264,38 +2314,171 @@ def refresh_dart(force: bool = False):
     first = force or not os.path.exists(NEWS_ARCHIVE_DB)
     bgn = (now - timedelta(days=7 if first else 1)).strftime("%Y%m%d")
     end = now.strftime("%Y%m%d")
-    try:
-        with _na_lock, closing(_na_db()) as con:
-            have = {r[0] for r in con.execute("SELECT rcept_no FROM dart WHERE day >= ?", ((now - timedelta(days=10)).strftime("%Y-%m-%d"),))}
-    except sqlite3.Error:
-        have = set()
-    rows, parsed = [], 0
+    have = _dart_have_rcept(days=10)
+    items = []
     for ptype in ("I", "B"):
-        for x in df.fetch_dart_list(bgn, end, ptype, max_pages=15):
-            if x["rcept_no"] in have or not x["code"] or x["code"] not in code2tk:
-                continue
-            kind, tone = df.dart_classify(x["title"])
-            if not kind:
-                continue
-            data = {}
-            if kind == "prelim" and "정정" not in x["title"] and parsed < 30:
-                data = df.parse_dart_prelim(x["rcept_no"]); parsed += 1
-                if data and not data.get("period"):
-                    data["period"] = df.dart_quarter_of(x["day"])
-                time.sleep(0.2)
-            rows.append((x["rcept_no"], x["day"], code2tk[x["code"]], x["corp"], x["title"], kind, tone, json.dumps(data, ensure_ascii=False)))
-            have.add(x["rcept_no"])
-    if not rows:
-        return
+        items.extend(df.fetch_dart_list(bgn, end, ptype, max_pages=15))
+    saved, parsed = _dart_save_items(items, code2tk, have, max_prelim=30)
+    if saved:
+        log.info(f"DART 공시: 새 {saved}건 (잠정실적 본문 {parsed}건)")
+        _emit_queue.put(("dart_update", {"count": saved, "mine": False}))
+
+
+def _my_dart_targets(code2tk: dict[str, str]) -> list[tuple[str, str]]:
+    """관리자(owner) 포트폴리오·모의투자 보유·관심종목 중 국내(.KS/.KQ) 6자리 코드 목록 (보유 우선, 중복 제거)."""
+    raw_kv: dict[str, str] = {}
+    if os.path.exists(USER_DB):
+        try:
+            with _user_lock, closing(_user_con()) as con:
+                for k, v in con.execute(
+                    "SELECT key, value FROM ukv WHERE uid='owner' AND key IN ('stockview_portfolio', 'stockview_watchlist')"
+                ).fetchall():
+                    raw_kv[k] = v
+        except sqlite3.Error as e:
+            log.warning(f"DART 내 종목(user.sqlite) 읽기 실패: {e}")
+    if not raw_kv:
+        base = _user_remote()
+        if base:
+            try:
+                r = requests.get(f"{base}/api/user-data", timeout=5)
+                if r.ok:
+                    ks = (r.json() or {}).get("keys") or {}
+                    for k in ("stockview_portfolio", "stockview_watchlist"):
+                        v = (ks.get(k) or {}).get("value")
+                        if isinstance(v, str):
+                            raw_kv[k] = v
+            except Exception as e:
+                log.warning(f"DART 내 종목(원격 사용자 저장소) 읽기 실패: {e}")
+
+    seen: dict[str, str] = {}
+    order: list[str] = []
+
+    def _add_tk(tk: str):
+        if not isinstance(tk, str):
+            return
+        t = tk.strip().upper()
+        if not t.endswith((".KS", ".KQ")):
+            return
+        code = t[:-3]
+        if len(code) != 6 or not code.isalnum():
+            return
+        if code not in seen:
+            order.append(code)
+            seen[code] = t
+        elif not seen[code]:
+            seen[code] = t
+
+    def _add_code(code: str):
+        c = str(code or "").strip().upper()
+        if len(c) != 6 or not c.isalnum():
+            return
+        tk = code2tk.get(c, "")
+        if c not in seen:
+            order.append(c)
+            seen[c] = tk
+        elif not seen[c] and tk:
+            seen[c] = tk
+
+    # 1) 포트폴리오 보유
     try:
-        with _na_lock, closing(_na_db()) as con:
-            con.executemany("INSERT OR IGNORE INTO dart VALUES (?,?,?,?,?,?,?,?)", rows)
-            con.executemany("INSERT OR REPLACE INTO events VALUES (?,?,?,?)",
-                            [("kr_" + r[5], r[2], r[1], r[7]) for r in rows if r[5] in ("prelim", "buyback", "rights", "cb", "contract")])
-            con.commit()
-        log.info(f"DART 공시: 새 {len(rows)}건 (잠정실적 본문 {parsed}건)")
-    except sqlite3.Error as e:
-        log.warning(f"DART 저장 실패: {e}")
+        pt = json.loads(raw_kv.get("stockview_portfolio") or "{}")
+        if isinstance(pt, dict):
+            for tk, val in pt.items():
+                if not isinstance(val, dict) or (val.get("qty") or 0) > 0:
+                    _add_tk(tk)
+    except ValueError:
+        pass
+    # 2) 모의투자 보유 (읽기만)
+    try:
+        for p in (PAPER.state().get("positions") or []):
+            if (p.get("qty") or 0) > 0 and p.get("code"):
+                _add_code(p["code"])
+    except Exception as e:
+        log.warning(f"DART 내 종목(모의투자) 읽기 실패: {e}")
+    # 3) 관심종목
+    try:
+        wl = json.loads(raw_kv.get("stockview_watchlist") or "[]")
+        if isinstance(wl, list):
+            for tk in wl:
+                _add_tk(tk)
+    except ValueError:
+        pass
+
+    return [(c, seen[c]) for c in order]
+
+
+def refresh_dart_mine(force: bool = False) -> dict:
+    """내 종목(포트폴리오·모의투자·관심종목 국내 최대 40개) 오늘 공시만 평일 08:00~18:00 KST 5분 간격 수집 (12-10)."""
+    from zoneinfo import ZoneInfo
+    stats = {"targets": 0, "requests": 0, "saved": 0, "parsed": 0, "skipped": ""}
+    if not df.DART_KEY:
+        stats["skipped"] = "no_key"
+        return stats
+    now = datetime.now(ZoneInfo("Asia/Seoul"))
+    if not force:
+        if now.weekday() >= 5 or not (8 <= now.hour < 18):
+            stats["skipped"] = "hours"
+            return stats
+        try:
+            if not _pp_open_day():
+                stats["skipped"] = "holiday"
+                return stats
+        except Exception:
+            pass
+    if not _dart_mine_lock.acquire(blocking=False):
+        stats["skipped"] = "busy"
+        return stats
+    try:
+        kr = [x for x in (cache.get("kr_stocks") or []) if x.get("code") and x.get("ticker")]
+        code2tk = {x["code"]: x["ticker"] for x in kr}
+        targets = _my_dart_targets(code2tk)
+        if not targets:
+            stats["skipped"] = "no_targets"
+            return stats
+        corp_map = df.load_dart_corp_map()
+        if not corp_map:
+            stats["skipped"] = "no_corp_map"
+            return stats
+        for code, tk in targets:
+            if tk and code not in code2tk:
+                code2tk[code] = tk
+        valid = [(code, corp_map[code]) for code, _ in targets if code in corp_map][:_DART_MINE_MAX]
+        stats["targets"] = len(valid)
+        if not valid:
+            stats["skipped"] = "no_corp_match"
+            return stats
+        today = now.strftime("%Y%m%d")
+        have = _dart_have_rcept(days=2)
+        items = []
+        for code, corp_code in valid:
+            stats["requests"] += 1
+            try:
+                got = df.fetch_dart_list(today, today, "", corp_code=corp_code, max_pages=1)
+            except Exception as e:
+                log.warning(f"DART 내 종목 {code} 조회 실패: {e}")
+                continue
+            for x in got:
+                xc = (x.get("code") or "").strip()
+                if xc and xc not in code2tk:
+                    cls = x.get("cls")
+                    if cls == "Y":
+                        code2tk[xc] = f"{xc}.KS"
+                    elif cls == "K":
+                        code2tk[xc] = f"{xc}.KQ"
+                items.append(x)
+            time.sleep(0.1)
+        saved, parsed = _dart_save_items(items, code2tk, have, max_prelim=15)
+        stats["saved"] = saved
+        stats["parsed"] = parsed
+        if saved:
+            log.info(f"DART 내 종목 공시: 새 {saved}건 (대상 {stats['targets']}종목, 요청 {stats['requests']}회, 잠정실적 본문 {parsed}건)")
+            _emit_queue.put(("dart_update", {"count": saved, "mine": True}))
+        return stats
+    except Exception as e:
+        log.warning(f"DART 내 종목 공시 실패: {e}")
+        return stats
+    finally:
+        _dart_mine_lock.release()
 
 
 def _dart_rows(where: str, args: tuple, limit: int = 500) -> list[dict]:
@@ -2328,7 +2511,7 @@ def dart_feed_api():
     """DART 국내 공시(분류된 것) — ?days=7&tone=pos|neg|neu|earn&kind=&q=. 뉴스 탭 📢 공시·실적발표 탭 국내. 작업 PC는 집 서버 기록."""
     days = max(1, min(int(request.args.get("days") or 7), 90))
     tone, kind, q = request.args.get("tone") or "", request.args.get("kind") or "", (request.args.get("q") or "").strip()
-    home = _home_json("/api/dart-feed", {"days": days, "tone": tone, "kind": kind, "q": q}, f"df_home_{days}_{tone}_{kind}_{q}", None)
+    home = _home_json("/api/dart-feed", {"days": days, "tone": tone, "kind": kind, "q": q}, f"df_home_{days}_{tone}_{kind}_{q}", None, ttl=60)
     if home is not None:
         return jsonify(home)
     where, args = ["day >= ?"], [(date.today() - timedelta(days=days)).isoformat()]

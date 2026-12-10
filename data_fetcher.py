@@ -4970,7 +4970,13 @@ def load_dart_corp_map(force: bool = False) -> dict[str, str]:
         z = zipfile.ZipFile(io.BytesIO(r.content))
         x = z.read(z.namelist()[0]).decode("utf-8")
     except Exception as e:
-        log.warning(f"DART 회사코드 받기 실패: {e}")
+        log.warning(f"DART 회사코드 받기 실패: {re.sub(r'crtfc_key=[^&\s)]+', 'crtfc_key=***', str(e))}")
+        try:
+            if os.path.exists(DART_CORP_FILE):
+                with open(DART_CORP_FILE, encoding="utf-8") as f:
+                    return json.load(f)
+        except (OSError, ValueError):
+            pass
         return {}
     m = {}
     for blk in re.findall(r"<list>(.*?)</list>", x, re.S):
@@ -4984,19 +4990,21 @@ def load_dart_corp_map(force: bool = False) -> dict[str, str]:
     return m
 
 
-def fetch_dart_list(bgn: str, end: str, ptype: str, corp_code: str = "", max_pages: int = 10) -> list[dict]:
-    """DART 공시 목록 [{rcept_no, corp, code, cls, title, day, filer}] — ptype: I(거래소공시)·B(주요사항보고) 등. bgn·end YYYYMMDD."""
+def fetch_dart_list(bgn: str, end: str, ptype: str = "", corp_code: str = "", max_pages: int = 10) -> list[dict]:
+    """DART 공시 목록 [{rcept_no, corp, code, cls, title, day, filer}] — ptype: I(거래소공시)·B(주요사항보고) 등(빈 값이면 전체). bgn·end YYYYMMDD."""
     if not DART_KEY:
         return []
     out = []
     for page in range(1, max_pages + 1):
-        params = {"crtfc_key": DART_KEY, "bgn_de": bgn, "end_de": end, "pblntf_ty": ptype, "page_no": page, "page_count": 100}
+        params = {"crtfc_key": DART_KEY, "bgn_de": bgn, "end_de": end, "page_no": page, "page_count": 100}
+        if ptype:
+            params["pblntf_ty"] = ptype
         if corp_code:
             params["corp_code"] = corp_code
         try:
             j = requests.get("https://opendart.fss.or.kr/api/list.json", params=params, timeout=20).json()
         except Exception as e:
-            log.warning(f"DART 목록 실패 ({ptype} {page}): {e}")
+            log.warning(f"DART 목록 실패 ({ptype} {page}): {re.sub(r'crtfc_key=[^&\s)]+', 'crtfc_key=***', str(e))}")
             break
         if j.get("status") not in ("000",):
             if j.get("status") != "013":   # 013 = 조회 결과 없음
