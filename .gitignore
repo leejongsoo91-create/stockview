@@ -66,6 +66,8 @@ data/dart_corp_codes.json
 data/news_translations.json
 data/news_translations.json.tmp
 data/paper.sqlite
+# 모의투자 실무 테스트 시험 서버 DB (12-13)
+data/paperlab/
 data/cond_daily.json.gz
 data/cond_daily.json.gz.tmp
 data/cond_hits.sqlite
