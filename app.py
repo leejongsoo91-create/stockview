@@ -1353,6 +1353,8 @@ def refresh_daily_signals():
 # ── 🎯 조건검색기 (11-26) ── 사용자 조건검색식 프리셋을 장중 5분마다(시가급등예상은 08:30~09:00 2분마다). condsearch.py
 # 환경변수 STOCKVIEW_COND=1인 서버(집 서버)만 검색한다 — 네이버·KIS 요청이 서버 수만큼 늘지 않게. 나머지는 집 서버 결과를 받아 보여줌
 _COND_ON = os.environ.get("STOCKVIEW_COND", "").strip() == "1"
+# 시험 서버 가벼운 모드(STOCKVIEW_PAPER_ONLY=1): 국내 시세·모의투자 루프만 실행 (5001·집 서버 미사용)
+_PAPER_ONLY = os.environ.get("STOCKVIEW_PAPER_ONLY", "").strip() == "1"
 def _cond_names() -> dict:
     return {r.get("code") or df.kr_code(r.get("ticker")): r.get("name") for r in (cache.get("kr_stocks") or [])}
 
@@ -1568,6 +1570,24 @@ def initial_load():
 
     # emit 큐 워커 시작 (socketio 관리 스레드에서 emit 처리)
     socketio.start_background_task(_emit_worker)
+    if _PAPER_ONLY:
+        threading.Thread(target=_paper_loop, daemon=True, name="paper").start()   # 💹 모의투자 시세·체결
+        def _start_paper_after(delay: float, fn):
+            def _run():
+                if delay:
+                    import time as _t; _t.sleep(delay)
+                fn()
+            threading.Thread(target=_run, daemon=True).start()
+        kr_base = _load_kr_base()
+        if kr_base:
+            cache.set("kr_stocks", _apply_kr_per(kr_base), ttl=300)
+            log.info(f"국내주식 파일 캐시 로드(가벼운 모드): {len(kr_base)}개")
+            _start_paper_after(5, refresh_kr_stocks)
+            _start_paper_after(20, lambda: refresh_kr_quotes(force=True))
+        else:
+            log.info("kr_stocks.json 없음 — scripts/fetch_kr_stocks.py 실행 필요")
+        log.info("모의투자 전용 가벼운 모드(STOCKVIEW_PAPER_ONLY=1): 국내 시세·모의투자 루프만 실행")
+        return
     socketio.start_background_task(_rt_loop)   # 화면 종목·지수 10초 실시간 (장중만 요청)
     threading.Thread(target=_paper_loop, daemon=True, name="paper").start()   # 💹 모의투자 시세·체결 (11-26)
 
@@ -1740,52 +1760,58 @@ def _breadth_payload() -> dict:
 # ── 스케줄러 ─────────────────────────────────────────────────────────────────
 # 느린 서버에서 30초 주기 작업이 밀릴 때 'missed' 경고가 쌓이지 않도록 1회로 합치고 60초까지 허용
 _scheduler = BackgroundScheduler(job_defaults={"coalesce": True, "misfire_grace_time": 60})
-_scheduler.add_job(refresh_stocks,          "interval", minutes=5,  id="stocks")
-_scheduler.add_job(refresh_us_quotes,       "interval", minutes=1,  id="us_quotes")   # 장중만 실제 수집 (네이버, 약 70요청)
-_scheduler.add_job(refresh_kr_stocks,       "interval", minutes=5,  id="kr_stocks")   # 야후는 네이버가 끊겼을 때만 — 평소엔 캐시만 다시 올림
-# 하루 한 번 야후: 52주 최고·최저, 네이버에 없는 종목 (12-03)
-# 개발 서버는 STOCKVIEW_KR_DAILY=0으로 끈다 — 같은 집 인터넷에서 집 서버와 동시에 받으면 429 (12-04)
-if os.environ.get("STOCKVIEW_KR_DAILY", "").strip() != "0":
-    _scheduler.add_job(lambda: refresh_kr_stocks(force=True), "cron", day_of_week="mon-fri", hour=20, minute=30,
-                       id="kr_stocks_daily")
-_scheduler.add_job(refresh_kr_quotes,       "interval", minutes=1,  id="kr_quotes")   # 장중만 실제 수집 (네이버, 약 44요청)
-_scheduler.add_job(refresh_market_breadth,  "interval", minutes=1,  id="market_breadth")   # 정규장만 실제로 셈 (11-23)
-_scheduler.add_job(lambda: refresh_kr_quotes(force=True), "cron", day_of_week="mon-fri", hour=16, minute=5,
-                   timezone="Asia/Seoul", id="kr_quotes_close")   # 장 마감 확정 종가 (15:30~15:45 야후 값이 늦을 수 있어 한 번 더)
-_scheduler.add_job(refresh_indices,         "interval", seconds=30, id="idx")
-_scheduler.add_job(refresh_news,            "interval", minutes=10, id="news")
-_scheduler.add_job(refresh_broker_research, "interval", minutes=15, id="broker_research")   # 평일 07~22시 15분, 그 밖 1시간 (11-24)
-_scheduler.add_job(refresh_report_lists,    "interval", minutes=30, id="report_lists")      # 네이버 리서치·한경, 평일 30분·그 밖 3시간 (11-24)
-_scheduler.add_job(lambda: refresh_dart(),  "interval", minutes=30, id="dart")
-_scheduler.add_job(lambda: refresh_dart_mine(), "interval", minutes=5, id="dart_mine")   # 내 종목 장중 공시 5분 간격 (12-10)
-_scheduler.add_job(lambda: refresh_finra_short(), "interval", hours=3, id="finra_short")   # FINRA 일별 공매도, 새 파일만 (11-25)              # DART 국내 공시·잠정실적, 평일 30분·그 밖 3시간 (11-25)
-_scheduler.add_job(refresh_kr_market_news,  "interval", minutes=10, id="kr_market_news")
-_scheduler.add_job(refresh_reports,         "interval", minutes=15, id="reports")
-_scheduler.add_job(sweep_news_translations, "interval", minutes=5,  id="news_tr_sweep")   # 번역 빠진 제목 다시 — 집 서버만 (11-28)
-_scheduler.add_job(refresh_earnings,        "interval", hours=1,    id="earnings")
-_scheduler.add_job(refresh_market_caps,     "interval", hours=6,    id="market_caps")
-_scheduler.add_job(refresh_extra_fields,    "interval", hours=6,    id="extra_fields")
-_scheduler.add_job(refresh_pe_eps,          "interval", hours=24,   id="pe_eps")
-_scheduler.add_job(refresh_kr_per,          "interval", hours=24,   id="kr_per")
-_scheduler.add_job(refresh_us_names_ko,     "interval", hours=24,   id="us_names_ko")  # 6일 지난 경우만 실제 수집
-_scheduler.add_job(refresh_finnhub_company_news, "interval", minutes=30, id="finnhub_company_news")
-_scheduler.add_job(refresh_finnhub_news,    "interval", minutes=10, id="finnhub_news")
-_scheduler.add_job(refresh_dynamic_indices, "interval", weeks=1,    id="dyn_indices")
-_scheduler.add_job(refresh_fear_greed,      "interval", minutes=30, id="fear_greed")
-for _slot, _t in _US_SNAPS:   # 미국 시장 누적 거래량·거래대금: 프리 끝·정규장 끝·애프터 끝 (11-21)
-    _scheduler.add_job(record_us_market_flow, "cron", day_of_week="mon-fri", hour=_t // 60, minute=_t % 60,
-                       timezone="America/New_York", id=f"market_flow_us_{_slot}", args=[_slot])
-_scheduler.add_job(refresh_daily_signals,   "interval", hours=24,   id="daily_signals")
-if _COND_ON:
-    _scheduler.add_job(refresh_cond_daily, "cron", day_of_week="mon-fri", hour=7, minute=30, timezone="Asia/Seoul", id="cond_daily")
-    _scheduler.add_job(refresh_cond_gap,   "cron", day_of_week="mon-fri", hour="8-15", minute="1-51/10", timezone="Asia/Seoul", id="cond_gap")
-    # 12-06: 5분 → 2분 (분봉 재사용 100초, 한 번 약 57초라 1분은 겹침 — 결정 012)
-    _scheduler.add_job(refresh_cond_scan,  "cron", day_of_week="mon-fri", hour="9-15", minute="1-59/2", timezone="Asia/Seoul", id="cond_scan")
-    _scheduler.add_job(refresh_cond_close, "cron", day_of_week="mon-fri", hour=15, minute=45, timezone="Asia/Seoul", id="cond_close")
-    _scheduler.add_job(refresh_cond_nx,    "cron", day_of_week="mon-fri", hour=8, minute="3-48/5", timezone="Asia/Seoul", id="cond_nx")
-    _scheduler.add_job(refresh_cond_pre,   "cron", day_of_week="mon-fri", hour=8, minute="30-58/2", timezone="Asia/Seoul", id="cond_pre")
-if VOICE_BRIEFING_ENABLED:
-    _scheduler.add_job(refresh_voice_briefing, "interval", hours=24, id="voice_briefing")
+if _PAPER_ONLY:
+    _scheduler.add_job(refresh_kr_stocks,       "interval", minutes=5,  id="kr_stocks")   # 야후는 네이버가 끊겼을 때만 — 평소엔 캐시만 다시 올림
+    _scheduler.add_job(refresh_kr_quotes,       "interval", minutes=1,  id="kr_quotes")   # 장중만 실제 수집 (네이버, 약 44요청)
+    _scheduler.add_job(lambda: refresh_kr_quotes(force=True), "cron", day_of_week="mon-fri", hour=16, minute=5,
+                       timezone="Asia/Seoul", id="kr_quotes_close")   # 장 마감 확정 종가
+else:
+    _scheduler.add_job(refresh_stocks,          "interval", minutes=5,  id="stocks")
+    _scheduler.add_job(refresh_us_quotes,       "interval", minutes=1,  id="us_quotes")   # 장중만 실제 수집 (네이버, 약 70요청)
+    _scheduler.add_job(refresh_kr_stocks,       "interval", minutes=5,  id="kr_stocks")   # 야후는 네이버가 끊겼을 때만 — 평소엔 캐시만 다시 올림
+    # 하루 한 번 야후: 52주 최고·최저, 네이버에 없는 종목 (12-03)
+    # 개발 서버는 STOCKVIEW_KR_DAILY=0으로 끈다 — 같은 집 인터넷에서 집 서버와 동시에 받으면 429 (12-04)
+    if os.environ.get("STOCKVIEW_KR_DAILY", "").strip() != "0":
+        _scheduler.add_job(lambda: refresh_kr_stocks(force=True), "cron", day_of_week="mon-fri", hour=20, minute=30,
+                           id="kr_stocks_daily")
+    _scheduler.add_job(refresh_kr_quotes,       "interval", minutes=1,  id="kr_quotes")   # 장중만 실제 수집 (네이버, 약 44요청)
+    _scheduler.add_job(refresh_market_breadth,  "interval", minutes=1,  id="market_breadth")   # 정규장만 실제로 셈 (11-23)
+    _scheduler.add_job(lambda: refresh_kr_quotes(force=True), "cron", day_of_week="mon-fri", hour=16, minute=5,
+                       timezone="Asia/Seoul", id="kr_quotes_close")   # 장 마감 확정 종가 (15:30~15:45 야후 값이 늦을 수 있어 한 번 더)
+    _scheduler.add_job(refresh_indices,         "interval", seconds=30, id="idx")
+    _scheduler.add_job(refresh_news,            "interval", minutes=10, id="news")
+    _scheduler.add_job(refresh_broker_research, "interval", minutes=15, id="broker_research")   # 평일 07~22시 15분, 그 밖 1시간 (11-24)
+    _scheduler.add_job(refresh_report_lists,    "interval", minutes=30, id="report_lists")      # 네이버 리서치·한경, 평일 30분·그 밖 3시간 (11-24)
+    _scheduler.add_job(lambda: refresh_dart(),  "interval", minutes=30, id="dart")
+    _scheduler.add_job(lambda: refresh_dart_mine(), "interval", minutes=5, id="dart_mine")   # 내 종목 장중 공시 5분 간격 (12-10)
+    _scheduler.add_job(lambda: refresh_finra_short(), "interval", hours=3, id="finra_short")   # FINRA 일별 공매도, 새 파일만 (11-25)              # DART 국내 공시·잠정실적, 평일 30분·그 밖 3시간 (11-25)
+    _scheduler.add_job(refresh_kr_market_news,  "interval", minutes=10, id="kr_market_news")
+    _scheduler.add_job(refresh_reports,         "interval", minutes=15, id="reports")
+    _scheduler.add_job(sweep_news_translations, "interval", minutes=5,  id="news_tr_sweep")   # 번역 빠진 제목 다시 — 집 서버만 (11-28)
+    _scheduler.add_job(refresh_earnings,        "interval", hours=1,    id="earnings")
+    _scheduler.add_job(refresh_market_caps,     "interval", hours=6,    id="market_caps")
+    _scheduler.add_job(refresh_extra_fields,    "interval", hours=6,    id="extra_fields")
+    _scheduler.add_job(refresh_pe_eps,          "interval", hours=24,   id="pe_eps")
+    _scheduler.add_job(refresh_kr_per,          "interval", hours=24,   id="kr_per")
+    _scheduler.add_job(refresh_us_names_ko,     "interval", hours=24,   id="us_names_ko")  # 6일 지난 경우만 실제 수집
+    _scheduler.add_job(refresh_finnhub_company_news, "interval", minutes=30, id="finnhub_company_news")
+    _scheduler.add_job(refresh_finnhub_news,    "interval", minutes=10, id="finnhub_news")
+    _scheduler.add_job(refresh_dynamic_indices, "interval", weeks=1,    id="dyn_indices")
+    _scheduler.add_job(refresh_fear_greed,      "interval", minutes=30, id="fear_greed")
+    for _slot, _t in _US_SNAPS:   # 미국 시장 누적 거래량·거래대금: 프리 끝·정규장 끝·애프터 끝 (11-21)
+        _scheduler.add_job(record_us_market_flow, "cron", day_of_week="mon-fri", hour=_t // 60, minute=_t % 60,
+                           timezone="America/New_York", id=f"market_flow_us_{_slot}", args=[_slot])
+    _scheduler.add_job(refresh_daily_signals,   "interval", hours=24,   id="daily_signals")
+    if _COND_ON:
+        _scheduler.add_job(refresh_cond_daily, "cron", day_of_week="mon-fri", hour=7, minute=30, timezone="Asia/Seoul", id="cond_daily")
+        _scheduler.add_job(refresh_cond_gap,   "cron", day_of_week="mon-fri", hour="8-15", minute="1-51/10", timezone="Asia/Seoul", id="cond_gap")
+        # 12-06: 5분 → 2분 (분봉 재사용 100초, 한 번 약 57초라 1분은 겹침 — 결정 012)
+        _scheduler.add_job(refresh_cond_scan,  "cron", day_of_week="mon-fri", hour="9-15", minute="1-59/2", timezone="Asia/Seoul", id="cond_scan")
+        _scheduler.add_job(refresh_cond_close, "cron", day_of_week="mon-fri", hour=15, minute=45, timezone="Asia/Seoul", id="cond_close")
+        _scheduler.add_job(refresh_cond_nx,    "cron", day_of_week="mon-fri", hour=8, minute="3-48/5", timezone="Asia/Seoul", id="cond_nx")
+        _scheduler.add_job(refresh_cond_pre,   "cron", day_of_week="mon-fri", hour=8, minute="30-58/2", timezone="Asia/Seoul", id="cond_pre")
+    if VOICE_BRIEFING_ENABLED:
+        _scheduler.add_job(refresh_voice_briefing, "interval", hours=24, id="voice_briefing")
 
 
 # ── Flask 라우트 ─────────────────────────────────────────────────────────────
