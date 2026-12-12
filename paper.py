@@ -158,7 +158,7 @@ class Paper:
                 side TEXT, otype TEXT, price INTEGER, qty INTEGER, filled INTEGER DEFAULT 0, avg_fill REAL,
                 session TEXT, status TEXT, reason TEXT, day TEXT);
             CREATE TABLE IF NOT EXISTS fills (id INTEGER PRIMARY KEY, round_id INTEGER, order_id INTEGER, ts REAL, code TEXT,
-                name TEXT, side TEXT, price INTEGER, qty INTEGER, fee INTEGER, tax INTEGER, pnl INTEGER, trade_at REAL);
+                name TEXT, side TEXT, price INTEGER, qty INTEGER, fee INTEGER, tax INTEGER, pnl INTEGER, trade_at REAL, fill_src TEXT);
             CREATE TABLE IF NOT EXISTS equity (round_id INTEGER, ts REAL, value INTEGER);
             CREATE INDEX IF NOT EXISTS ix_orders_open ON orders (status, code);
             CREATE INDEX IF NOT EXISTS ix_fills_round ON fills (round_id, ts);
@@ -170,6 +170,10 @@ class Paper:
                 pass
             try:
                 con.execute("ALTER TABLE fills ADD COLUMN trade_at REAL")            # 실제 KIS 체결 시각(초, 없으면 NULL)
+            except sqlite3.OperationalError:
+                pass
+            try:
+                con.execute("ALTER TABLE fills ADD COLUMN fill_src TEXT")            # 체결 출처 (NULL=일반, 'gap_minute'=분봉 빈틈 보충)
             except sqlite3.OperationalError:
                 pass
             con.commit()
@@ -381,7 +385,7 @@ class Paper:
             return {r[0] for r in con.execute("SELECT DISTINCT code FROM orders WHERE status='open'")}
 
     # ── 체결 ─────────────────────────────────────────────────────────────
-    def _fill_order(self, oid: int, price: int, qty: int, at: float | None = None) -> dict | None:
+    def _fill_order(self, oid: int, price: int, qty: int, at: float | None = None, fill_src: str | None = None) -> dict | None:
         """주문 oid를 price에 qty만큼 체결 (현금·잔고·손익 반영). 체결 행 반환."""
         with self._lock, closing(self._db()) as con:
             o = con.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
@@ -425,13 +429,13 @@ class Paper:
             con.execute("UPDATE orders SET filled=?, avg_fill=?, status=? WHERE id=?",
                         (filled, avg_fill, "filled" if filled >= o["qty"] else "open", oid))
             ts = time.time()
-            cur = con.execute("INSERT INTO fills (round_id, order_id, ts, code, name, side, price, qty, fee, tax, pnl, trade_at)"
-                              " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (r["id"], oid, ts, o["code"], o["name"], o["side"], price, qty, fee, tax, pnl, at))
+            cur = con.execute("INSERT INTO fills (round_id, order_id, ts, code, name, side, price, qty, fee, tax, pnl, trade_at, fill_src)"
+                              " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (r["id"], oid, ts, o["code"], o["name"], o["side"], price, qty, fee, tax, pnl, at, fill_src))
             self.last_price.setdefault(o["code"], price)   # 평가는 실제 마지막 체결가로 (내 체결가로 덮지 않음)
             r2 = con.execute("SELECT * FROM rounds WHERE id=?", (r["id"],)).fetchone()
             con.execute("INSERT INTO equity VALUES (?,?,?)", (r["id"], ts, self._equity(con, r2)))
             con.commit()
-            fill = {"id": cur.lastrowid, "order_id": oid, "ts": ts, "trade_at": at, "code": o["code"], "name": o["name"], "side": o["side"],
+            fill = {"id": cur.lastrowid, "order_id": oid, "ts": ts, "trade_at": at, "fill_src": fill_src, "code": o["code"], "name": o["name"], "side": o["side"],
                     "price": price, "qty": qty, "fee": fee, "tax": tax, "pnl": pnl, "done": filled >= o["qty"]}
         if self.on_fill:
             try:
@@ -442,9 +446,9 @@ class Paper:
 
     on_fill = None   # 체결 알림 콜백 (app이 socketio로 보냄)
 
-    def _cont_orders(self, code: str, venue: str) -> list:
+    def _cont_orders(self, code: str, venue: str, now: datetime | None = None) -> list:
         """이 종목의 연속 매매 미체결 주문 — 정규장 주문(UN)은 통합 시세로, 넥스트레이드 주문(NX)은 NX 시세로만 체결."""
-        out, now = [], now_kst()
+        out, now = [], now or now_kst()
         for o in self.open_orders(code):
             s = SESSIONS.get(self.eff_session(o, now))
             if not s or s[3] != "cont" or self._hold_for_auction(o, now):
@@ -452,6 +456,45 @@ class Paper:
             if s[4] == venue:
                 out.append(o)
         return out
+
+    def has_open_limit(self, code: str, venue: str, now: datetime | None = None) -> bool:
+        """이 종목·거래소에 연속 매매 미체결 지정가 주문이 있는지."""
+        return any(o["otype"] == "limit" and o["price"] is not None for o in self._cont_orders(code, venue, now=now))
+
+    def on_gap_bars(self, code: str, venue: str, gap_bars: list, now: datetime | None = None) -> list:
+        """조회 빈틈 구간 분봉으로 미체결 지정가를 보충 판정한다.
+        gap_bars: 시간순 [(bar_start_hhmmss, bar_ts, high, low, vol)].
+        주문이 들어간 그 분의 분봉은 주문 전 체결이 섞일 수 있어 제외하고 다음 분부터만 쓴다."""
+        fills, now = [], now or now_kst()
+        for o in self._cont_orders(code, venue, now=now):
+            if o["otype"] != "limit" or o["price"] is None:
+                continue
+            order_min_ts = datetime.fromtimestamp(o["ts"], KST).replace(second=0, microsecond=0).timestamp()
+            min_bar_ts = order_min_ts + 60
+            eligible = [b for b in gap_bars if b[1] >= min_bar_ts]
+            if not eligible:
+                continue
+            lim = o["price"]
+            left = o["qty"] - o["filled"]
+            # 분봉을 시간순으로 보며 닿은 분마다 채운다(on_trade와 같은 규칙, 12-12 Claude):
+            # 지정가보다 유리한 가격까지 갔으면 남은 수량 전부, 지정가에 딱 닿기만 했으면 그 분 거래량까지만
+            for b in eligible:
+                if left <= 0:
+                    break
+                if o["side"] == "buy":
+                    if b[3] > lim:
+                        continue
+                    better = b[3] < lim
+                else:
+                    if b[2] < lim:
+                        continue
+                    better = b[2] > lim
+                n = left if better else min(left, max(1, int(b[4])))
+                f = self._fill_order(o["id"], lim, n, at=b[1], fill_src="gap_minute")
+                if f:
+                    fills.append(f)
+                    left -= f["qty"]
+        return fills
 
     def on_book(self, code: str, venue: str, asks: list, bids: list, last: float | None = None) -> list:
         """호가가 들어왔을 때 연속 매매 주문 체결. asks/bids = [(가격, 잔량)] 최우선부터."""

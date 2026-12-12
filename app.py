@@ -2655,6 +2655,8 @@ _PP_WS = os.environ.get("STOCKVIEW_KIS_WS", "").strip() == "1"
 _pp_rt = None
 _pp_seen: dict[tuple, tuple] = {}     # (종목, 거래소) → (체결 계산에 마지막으로 쓴 체결 HHMMSS, 그 초에 쓴 건수) — 같은 체결 두 번 안 쓰기
 _pp_gap = {"day": "", "count": 0}     # 조회 빈틈 하루 횟수(메모리)
+_pp_bar_cache: dict[tuple, tuple] = {} # (종목, 거래소) → (마지막 분봉 조회 시각, bars) — 같은 종목 30초 1회 제한
+_PP_BAR_TTL = 30.0
 
 
 def _pp_emit(event, data):
@@ -2768,6 +2770,62 @@ def _pp_on_data(d: dict) -> None:
         _pp_emit("paper_tick", q["trade"])
 
 
+def _pp_fill_gap(code: str, venue: str, lh: str, first: str, now) -> list:
+    """조회 빈틈 구간 [lh, first)을 1분봉 고가·저가로 보충 판정 (미체결 지정가만, 같은 종목 30초 캐시)."""
+    if venue not in kis.MINUTE_BAR_VENUES:
+        log.info(f"모의 빈틈 보충 {code} {venue} {lh}~{first} 생략 (분봉 미지원 시장)")
+        return []
+    ckey = (code, venue)
+    t = time.time()
+    with _pp_lock:
+        cached = _pp_bar_cache.get(ckey)
+    # 저장본이 이번 빈틈의 마지막 분까지 덮을 때만 다시 씀(12-12 Claude — 30초 전 분봉엔 최근 분이 없을 수 있음)
+    covers = bool(cached and cached[1] and max((str(r[1])[:4] for r in cached[1] if len(r) > 1 and r[1]), default="") >= first[:4])
+    if cached and t - cached[0] < _PP_BAR_TTL and covers:
+        bars = cached[1]
+    else:
+        try:
+            bars = kis.minute_bars(code, venue, now.strftime("%H%M00"))
+        except Exception as e:
+            log.warning(f"모의 빈틈 보충 {code} {venue} {lh}~{first} 분봉 조회 오류: {e}")
+            bars = None
+        with _pp_lock:
+            _pp_bar_cache[ckey] = (t, bars)
+    if not bars:
+        log.info(f"모의 빈틈 보충 {code} {venue} {lh}~{first} 분봉 없음/실패 → 미체결")
+        return []
+    today_ymd = now.strftime("%Y%m%d")
+    day0 = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    lh_hm = lh[:4]
+    gap_bars = []
+    for row in bars:
+        if len(row) < 7:
+            continue
+        b_day, bh, _o, h, l, _c, v = row[:7]
+        if b_day and b_day != today_ymd:
+            continue
+        if not bh or len(bh) < 4:
+            continue
+        hi_p, lo_p, vol = int(h or 0), int(l or 0), int(v or 0)
+        if hi_p <= 0 or lo_p <= 0 or vol <= 0:
+            continue
+        bhm = bh[:4]
+        bar_start = bhm + "00"
+        if bhm >= lh_hm and bar_start < first:
+            bar_ts = day0 + int(bhm[:2]) * 3600 + int(bhm[2:4]) * 60
+            gap_bars.append((bar_start, bar_ts, hi_p, lo_p, vol))
+    if not gap_bars:
+        log.info(f"모의 빈틈 보충 {code} {venue} {lh}~{first} 구간 분봉 없음 → 미체결")
+        return []
+    gap_bars.sort(key=lambda x: x[0])
+    lo = min(b[3] for b in gap_bars)
+    hi = max(b[2] for b in gap_bars)
+    vol_sum = sum(b[4] for b in gap_bars)
+    fills = PAPER.on_gap_bars(code, venue, gap_bars, now=now) if vol_sum > 0 else []
+    log.info(f"모의 빈틈 보충 {code} {venue} {lh}~{first} 최저 {lo} 최고 {hi} → {'체결' if fills else '미체결'}")
+    return fills
+
+
 def _pp_feed_trades(code: str, venue: str) -> None:
     """최근 체결 목록에서 지난번 뒤에 새로 난 체결만 체결 계산에 넣는다(체결 시각 함께 — 주문 전 체결은 안 씀).
     12-03 QA: 현재가(15:19:59 마지막 체결)를 새 체결로 봐서 넥스트레이드 거래가 없던 15:34에 주문이 체결됨."""
@@ -2784,7 +2842,8 @@ def _pp_feed_trades(code: str, venue: str) -> None:
     prev = _pp_seen.get(key)
     lh, ln = prev or ((now - timedelta(seconds=60)).strftime("%H%M%S"), 0)   # 처음 보면 최근 1분만
     first = min(r[0] for r in rows)
-    if prev and first > lh and PAPER.open_orders(code):
+    has_gap = bool(prev and first > lh)
+    if has_gap and PAPER.open_orders(code):
         with _pp_lock:
             today = now.strftime("%Y-%m-%d")
             if _pp_gap["day"] != today:
@@ -2804,6 +2863,8 @@ def _pp_feed_trades(code: str, venue: str) -> None:
                 continue
         at = day0 + int(h[:2]) * 3600 + int(h[2:4]) * 60 + int(h[4:6])
         PAPER.on_trade(code, venue, p, v, "cont", at=at)
+    if has_gap and PAPER.has_open_limit(code, venue, now=now):
+        _pp_fill_gap(code, venue, lh, first, now)
 
 
 def _pp_rest_focus(code: str, venue: str) -> None:

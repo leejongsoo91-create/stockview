@@ -388,9 +388,14 @@ def recent_trades(code: str, mkt: str = "UN") -> list[tuple[str, int, int]] | No
             for r in j.get("output") or [] if _i(r.get("stck_prpr")) and r.get("stck_cntg_hour")]
 
 
+MINUTE_BAR_VENUES = ("J", "NX", "UN")
+
+
 def minute_bars(code: str, mkt: str, hour: str) -> list[tuple] | None:
     """오늘 1분봉 — hour(HHMMSS)까지 최근 30개, 최신부터. [(날짜, HHMMSS, 시가, 고가, 저가, 종가, 그 1분 거래량)].
-    mkt NX = 넥스트레이드(08:00 프리마켓 포함), J = KRX. 시세가 없는 분은 가격 0으로 온다."""
+    mkt: J = KRX, NX = 넥스트레이드(08:00 프리마켓 포함), UN = 통합. 시세가 없는 분은 가격 0으로 온다."""
+    if mkt not in MINUTE_BAR_VENUES:
+        return None
     j = get(_Q + "inquire-time-itemchartprice", "FHKST03010200",
             {"FID_ETC_CLS_CODE": "", "FID_COND_MRKT_DIV_CODE": mkt, "FID_INPUT_ISCD": code,
              "FID_INPUT_HOUR_1": hour, "FID_PW_DATA_INCU_YN": "Y"})

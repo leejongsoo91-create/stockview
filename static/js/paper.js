@@ -425,7 +425,8 @@ function _ppRenderAcct() {
   const tm = ts => new Date(ts * 1000).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const md = ts => { const d = new Date(ts * 1000); return `${d.getMonth() + 1}. ${d.getDate()}.`; };
   const hms = ts => { const d = new Date(ts * 1000); return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':'); };
-  const fillTm = f => f.trade_at != null ? `${md(f.trade_at)} 체결 ${hms(f.trade_at)} <small>(처리 ${hms(f.ts)})</small>` : tm(f.ts);
+  const fillSrc = f => f.fill_src === 'gap_minute' ? ' <small>(분봉 보충)</small>' : '';
+  const fillTm = f => (f.trade_at != null ? `${md(f.trade_at)} 체결 ${hms(f.trade_at)} <small>(처리 ${hms(f.ts)})</small>` : tm(f.ts)) + fillSrc(f);
   if (_pp.tab === 'pos') {
     body.innerHTML = cnt.pos ? `<table class="pp-tbl"><thead><tr><th>종목</th><th class="num">보유</th><th class="num">평균 단가</th><th class="num">현재가</th><th class="num">평가 금액</th><th class="num">손익</th><th class="num">수익률</th><th></th></tr></thead><tbody>
       ${st.positions.map(p => `<tr data-code="${p.code}" data-name="${_escHtml(p.name)}"><td><a href="#" data-pick>${_escHtml(p.name)}</a> <small>${p.code}</small></td><td class="num">${p.qty.toLocaleString()}</td>
