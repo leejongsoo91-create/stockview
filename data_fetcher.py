@@ -3770,9 +3770,12 @@ def _tr_ms(texts: list[str]) -> list[str]:
     headers = {"Ocp-Apim-Subscription-Key": key, "Content-Type": "application/json"}
     if region:
         headers["Ocp-Apim-Subscription-Region"] = region
-    r = requests.post("https://api.cognitive.microsofttranslator.com/translate",
-                      params={"api-version": "3.0", "from": "en", "to": "ko"},
-                      headers=headers, json=[{"Text": t} for t in texts], timeout=20)
+    # 12-13: 지역 리소스 키가 전 세계 주소(api.cognitive.microsofttranslator.com)에서 401001 → 지역 주소로 (집 서버에서 확인)
+    if region:
+        url, params = f"https://{region}.api.cognitive.microsoft.com/translator/text/v3.0/translate", {"from": "en", "to": "ko"}
+    else:
+        url, params = "https://api.cognitive.microsofttranslator.com/translate", {"api-version": "3.0", "from": "en", "to": "ko"}
+    r = requests.post(url, params=params, headers=headers, json=[{"Text": t} for t in texts], timeout=20)
     if r.status_code != 200:
         raise _tr_err(r)
     return [x["translations"][0]["text"] for x in r.json()]
