@@ -5285,3 +5285,26 @@ tr.earn-date-flash td {
   .dr-wk-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dr-wk-secg { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* 브리핑 신호·스캐너 정리 (12-13) — 오늘 신호 → 시장 분위기 → 스캐너 하나씩 */
+.br-scan-h { display: flex; align-items: baseline; gap: 8px; margin: 18px 2px 8px; font-size: 15px; grid-column: 1 / -1; }
+.br-scan-h span { font-size: 11.5px; color: var(--muted); }
+.br-scan-mood { display: grid; grid-template-columns: 1fr 1.4fr 1fr; gap: 12px; align-items: stretch; }
+.br-scan-mood > .brief-card { margin: 0; }
+@media (max-width: 900px) { .br-scan-mood { grid-template-columns: 1fr; } }
+.br-scan-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.br-scan-chips button { border: 1px solid var(--border); background: var(--bg-card); color: var(--text); border-radius: 999px; padding: 6px 12px; font-size: 12.5px; cursor: pointer; }
+.br-scan-chips button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.br-scan-chips button:disabled { opacity: .35; cursor: default; }
+.br-scan-mk { margin-left: auto; display: flex; gap: 4px; }
+.br-scan-box { margin-top: 10px; }
+.br-scan-box > .brief-card[hidden] { display: none; }
+.br-scan-box .brief-signals-list:not(.br-open) > .brief-signal-item:nth-child(n+6) { display: none; }
+.br-scan-box .brief-signals-list:not(:has(> .brief-signal-item:nth-child(6))) + .br-more { display: none; }
+.br-more { display: block; width: 100%; background: none; border: 0; border-top: 1px dashed var(--border); color: var(--accent); font-size: 12px; padding: 7px; margin-top: 4px; cursor: pointer; }
+.brief-signal-ticker.br-kr-nm { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+.brief-signal-name.br-kr-code { font-size: 11px; color: var(--muted); opacity: .8; }
+.br-fg-home { cursor: pointer; }
+.br-fg-home .brief-card-title { display: flex; align-items: center; }
+.br-fg-more { margin-left: auto; background: none; border: 0; color: var(--accent); font-size: 12px; cursor: pointer; }
+.br-fg-home .fg-m-top { flex-wrap: wrap; justify-content: center; }

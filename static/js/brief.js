@@ -358,11 +358,66 @@ function _brSetupDom() {
 
   view.prepend(scanPanel);
   view.prepend(nowPanel);
+  _brTidyScanner(scanPanel);
 
   // 4) 작은 탭 전환 이벤트 바인딩
   document.querySelectorAll('[data-brief-subtab]').forEach(btn => {
     btn.addEventListener('click', () => _brSwitchSubtab(btn.dataset.briefSubtab));
   });
+}
+
+// ── 12-13 신호·스캐너 정리 (사용자 「너무 정신없다」) ────────────────────────────
+// 칸을 지우지 않고 배치만 바꾼다: 🎯 오늘 신호 → 🌡 시장 분위기 → 🔎 스캐너(하나씩 골라 보기, 5줄 + 더 보기).
+// 중복(미국·국내 추천 종목 = 미국·국내 신호, 경제 일정 = 지금 브리핑)과 뉴스·리포트(뉴스 탭)는 숨긴다.
+const _BR_SCAN = [
+  { k: '52w',   l: '📈 52주 신고·신저', us: 'brief-52w-us-high',       kr: 'brief-52w-kr-high' },
+  { k: 'vol',   l: '🔥 거래량 급증',     one: 'brief-volume-us' },
+  { k: 'inv',   l: '💰 외국인 수급',     one: 'brief-investor-buy', krOnly: true },
+  { k: 'candle',l: '🕯️ 캔들 패턴',       us: 'brief-pattern-us-bullish', kr: 'brief-pattern-kr-bullish' },
+  { k: 'rsi',   l: '📉 RSI 다이버전스',  us: 'brief-rsidiv-us-bullish',  kr: 'brief-rsidiv-kr-bullish' },
+  { k: 'earn',  l: '📅 실적 임박',       one: 'brief-earnings-signals', usOnly: true },
+];
+function _brCardOf(id) { const e = document.getElementById(id); return e ? e.closest('.brief-card') : null; }
+function _brTidyScanner(panel) {
+  const sig = document.getElementById('brief-signal-panel');
+  if (!panel || !sig || panel.querySelector('.br-scan-chips')) return;
+  ['brief-signals-us-buy', 'brief-signals-kr-buy', 'brief-stories', 'brief-reports', 'brief-eco-cal-body']
+    .forEach(id => { const c = _brCardOf(id); if (c) c.style.display = 'none'; });
+  const head = (t, sub) => { const h = document.createElement('div'); h.className = 'br-scan-h'; h.innerHTML = `<b>${t}</b>${sub ? `<span>${sub}</span>` : ''}`; return h; };
+  sig.before(head('🎯 오늘 신호', '자동 신호 · 참고용, 투자 조언 아님'));
+  const mood = document.createElement('div'); mood.className = 'br-scan-mood';
+  [document.querySelector('#br-scanner-panel .brief-mood-card'), document.querySelector('#br-scanner-panel .brief-fg-card'), _brCardOf('brief-tickers')]
+    .forEach(c => c && mood.appendChild(c));
+  const mh = head('🌡 시장 분위기');
+  sig.after(mh); mh.after(mood);
+  const sh = head('🔎 스캐너', '하나씩 골라 보기 · 5줄 + 더 보기');
+  const chips = document.createElement('div'); chips.className = 'br-scan-chips';
+  chips.innerHTML = _BR_SCAN.map(g => `<button type="button" data-k="${g.k}">${g.l}</button>`).join('')
+    + '<span class="br-scan-mk"><button type="button" data-m="kr">🇰🇷 국내</button><button type="button" data-m="us">🇺🇸 미국</button></span>';
+  const box = document.createElement('div'); box.className = 'br-scan-box';
+  mood.after(sh); sh.after(chips); chips.after(box);
+  _BR_SCAN.forEach(g => ['us', 'kr', 'one'].forEach(m => { const c = g[m] && _brCardOf(g[m]); if (c) { c.dataset.scan = g.k + ':' + m; box.appendChild(c); } }));
+  box.querySelectorAll('.brief-signals-list').forEach(l => {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'br-more'; b.textContent = '더 보기 ▾';
+    b.onclick = () => { const o = l.classList.toggle('br-open'); b.textContent = o ? '접기 ▴' : '더 보기 ▾'; };
+    l.after(b);
+  });
+  let st = {}; try { st = JSON.parse(localStorage.getItem('brScan') || '{}'); } catch (e) {}
+  const show = () => {
+    const g = _BR_SCAN.find(x => x.k === st.k) || _BR_SCAN[0];
+    let m = st.m === 'us' ? 'us' : 'kr';
+    if (g.krOnly) m = 'kr'; if (g.usOnly) m = 'us';
+    chips.querySelectorAll('[data-k]').forEach(b => b.classList.toggle('on', b.dataset.k === g.k));
+    chips.querySelectorAll('[data-m]').forEach(b => { b.classList.toggle('on', b.dataset.m === m); b.disabled = !!(g.one); });
+    box.querySelectorAll('[data-scan]').forEach(c => { c.hidden = c.dataset.scan !== (g.one ? g.k + ':one' : g.k + ':' + m); });
+  };
+  chips.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b || b.disabled) return;
+    if (b.dataset.k) st.k = b.dataset.k; if (b.dataset.m) st.m = b.dataset.m;
+    try { localStorage.setItem('brScan', JSON.stringify(st)); } catch (er) {}
+    show();
+  });
+  show();
 }
 
 function _brSwitchSubtab(sub) {
@@ -2757,6 +2812,14 @@ function _vbHighlightTurn(idx) {
   if (el) el.classList.add('active');
 }
 
+// 12-13 국내 종목은 이름을 크게·코드(6자리)를 작게 — 「380540.KQ 옵티코어」가 겹치고 숫자가 앞에 서던 것
+function _brTkNm(s) {
+  const t = String(s.ticker || '');
+  const m = t.match(/^(\d{6})\.K[SQ]$/);
+  if (m) return `<span class="brief-signal-ticker br-kr-nm">${_briefName(s) || m[1]}</span><span class="brief-signal-name br-kr-code">${m[1]}</span>`;
+  return `<span class="brief-signal-ticker">${t}</span><span class="brief-signal-name">${_briefName(s)}</span>`;
+}
+
 async function loadCandlePatterns() {
   try {
     const data = await api('/api/candle-patterns');
@@ -2777,8 +2840,7 @@ function _renderPatternList(elId, items, label) {
   el.innerHTML = items.map(s => `
     <div class="brief-signal-item" onclick="navigateToChart('${s.ticker}')">
       <span class="brief-signal-term term-pattern">${label || koPattern(s.pattern)}</span>
-      <span class="brief-signal-ticker">${s.ticker}</span>
-      <span class="brief-signal-name">${_briefName(s)}</span>
+      ${_brTkNm(s)}
       ${_fmtSignalPct(s.change_pct)}
     </div>`).join('');
 }
@@ -2811,8 +2873,7 @@ function _renderVolumeList(elId, items) {
   el.innerHTML = items.map(s => `
     <div class="brief-signal-item" onclick="navigateToChart('${s.ticker}')">
       <span class="brief-signal-term term-vol">×${s.volume_ratio}</span>
-      <span class="brief-signal-ticker">${s.ticker}</span>
-      <span class="brief-signal-name">${_briefName(s)}</span>
+      ${_brTkNm(s)}
       ${_fmtSignalPct(s.change_pct)}
     </div>`).join('');
 }
@@ -2838,8 +2899,7 @@ function renderEarningsSignals(items) {
     <div class="brief-signal-item" onclick="navigateToChart('${s.ticker}')">
       <span class="brief-signal-date">${s.date} ${koEarnTime(s.time)}</span>
       <span class="brief-signal-term term-${s.term}">${s.term}</span>
-      <span class="brief-signal-ticker">${s.ticker}</span>
-      <span class="brief-signal-name">${_briefName(s)}</span>
+      ${_brTkNm(s)}
       <span class="brief-signal-dir ${dirCls}">${dirLabel}</span>
       ${_fmtSignalPct(s.change_pct)}
     </div>`;
@@ -2864,8 +2924,7 @@ function _render52wList(elId, items) {
   el.innerHTML = items.map(s => `
     <div class="brief-signal-item" onclick="navigateToChart('${s.ticker}')">
       <span class="brief-signal-term term-52w">${s.pos}%</span>
-      <span class="brief-signal-ticker">${s.ticker}</span>
-      <span class="brief-signal-name">${_briefName(s)}</span>
+      ${_brTkNm(s)}
       ${_fmtSignalPct(s.change_pct)}
     </div>`).join('');
 }
@@ -2907,8 +2966,7 @@ function _renderInvestorList(elId, items, limit = 15) {
   }
   el.innerHTML = items.slice(0, limit).map(s => `
     <div class="brief-signal-item" onclick="navigateToChart('${s.ticker}')">
-      <span class="brief-signal-ticker">${s.ticker}</span>
-      <span class="brief-signal-name">${_briefName(s)}</span>
+      ${_brTkNm(s)}
       <span class="brief-signal-pct ${s.foreign_net >= 0 ? 'up' : 'down'}">${_fmtForeignNet(s.foreign_net)}</span>
       ${_fmtSignalPct(s.change_pct)}
     </div>`).join('');
@@ -2956,8 +3014,7 @@ function _renderSignalList(elId, items, limit = 10) {
   el.innerHTML = items.slice(0, limit).map(s => `
     <div class="brief-signal-item" onclick="navigateToChart('${s.ticker}')">
       <span class="brief-signal-term term-${s.term}">${s.term}</span>
-      <span class="brief-signal-ticker">${s.ticker}</span>
-      <span class="brief-signal-name">${_briefName(s)}</span>
+      ${_brTkNm(s)}
       ${_heldBadgeHtml(s)}
       ${_fmtSignalPct(s.change_pct)}
     </div>`).join('');
@@ -2993,33 +3050,29 @@ function _fgCls(rating) {
 
 function renderBriefFearGreed(data) {
   if (!data || data.score == null) return;
-  const { score, rating, prev_close, prev_1w, prev_1m, prev_1y } = data;
-  const deg = (score / 100 * 180) - 90;
-  requestAnimationFrame(() => {
-    const n = document.getElementById('brief-fg-needle');
-    if (n) n.style.transform = `translateX(-50%) rotate(${deg}deg)`;
-  });
-  const scoreEl  = document.getElementById('brief-fg-score');
-  const ratingEl = document.getElementById('brief-fg-rating');
-  const rCls = _fgCls(rating);
-  if (scoreEl)  { scoreEl.textContent = score;  scoreEl.className  = 'fg-score-big '    + rCls; }
-  if (ratingEl) { ratingEl.textContent = koFg(rating); ratingEl.className = 'fg-rating-label ' + rCls; }
-  const histEl = document.getElementById('brief-fg-history');
-  if (!histEl) return;
-  const rows = [
-    ['어제',     prev_close],
-    ['1주 전',   prev_1w],
-    ['1개월 전', prev_1m],
-    ['1년 전',   prev_1y],
-  ];
-  histEl.innerHTML = rows.map(([label, val]) => {
-    const r = _fgScoreToRating(val);
-    return `<div class="fg-hist-row">
-      <span class="fg-hist-label">${label}</span>
-      <span class="fg-hist-val ${_fgCls(r)}">${val}</span>
-      <span class="fg-hist-rating">${koFg(r)}</span>
+  // 12-13 홈 공포·탐욕 상세 창과 같은 모양(5색 게이지·점수·전일/1주/1개월/1년) — 누르면 홈과 같은 상세 창
+  const card = document.querySelector('#br-scanner-panel .brief-fg-card') || document.querySelector('.brief-fg-card');
+  if (!card || typeof _fgGaugeSvg !== 'function') return;
+  const v = +data.score;
+  const prev = [['전일', data.prev_close], ['1주 전', data.prev_1w], ['1개월 전', data.prev_1m], ['1년 전', data.prev_1y]];
+  card.classList.add('br-fg-home');
+  card.innerHTML = `<div class="brief-card-title">${_fgEmoji(v)} 공포·탐욕 지수 <button type="button" class="br-fg-more">자세히 ›</button></div>
+    <div class="fg-m-top">${_fgGaugeSvg(v)}
+      <div><div class="fg-m-big" style="color:${_fgColor(v)}">${v.toFixed(1)}</div><div class="fg-m-rating" style="color:${_fgColor(v)}">${_fgEmoji(v)} ${_fgKo(v)}</div></div>
+      <div class="fg-m-prev">${prev.map(([k, x]) => x == null ? '' : `<div class="fg-m-pv"><div class="l">${k}</div><div class="v" style="color:${_fgColor(x)}">${(+x).toFixed(1)}</div><div class="r" style="color:${_fgColor(x)}">${_fgKo(x)}</div></div>`).join('')}</div>
     </div>`;
-  }).join('');
+  card.onclick = () => {
+    if (typeof _homeFg !== 'undefined' && !_homeFg) _homeFg = data;
+    const ov = document.getElementById('fg-modal');
+    if (ov && ov.parentElement !== document.body) document.body.appendChild(ov);   // 홈 화면 안에 있으면 숨은 채라 밖으로
+    if (ov && !ov._brBound) {   // 홈 배지를 아직 안 그렸으면 닫기도 여기서 연결
+      ov._brBound = true;
+      document.getElementById('fg-modal-close')?.addEventListener('click', () => { ov.hidden = true; });
+      ov.addEventListener('click', e => { if (e.target === ov) ov.hidden = true; });
+      document.addEventListener('keydown', e => { if (e.key === 'Escape' && !ov.hidden) ov.hidden = true; });
+    }
+    if (typeof _openFgModal === 'function') _openFgModal();
+  };
 }
 
 async function loadBrief() {
