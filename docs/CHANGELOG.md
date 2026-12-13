@@ -6,6 +6,7 @@
 > 상세 경위는 [specs/work-history-detail.md](specs/work-history-detail.md)(~11-01) · [specs/plan-legacy.md](specs/plan-legacy.md)(옛 PLAN.md 원본), 결정 배경은 [decisions/](decisions/).
 
 ## 2026-12
+- 12-13 | 기능 | **가족 방 리포트 24시간 공유 링크** (사용자 「기간 제한 24시간」): `/share/<서명된 링크>` — 리포트 한 편만 읽기 전용, 로그인 없이(Cloudflare Access에서 /share/* 만 통과), 24시간 뒤 「기간이 지난 링크」. 서명 HMAC-SHA256(비밀 키는 집 서버 api/share-secret.txt, 처음 쓸 때 자동 생성), 링크 만들기 `/api/daily-report-share/<id>`는 관리자만, 화면이 쓰는 파일 2개만 /share/_a/로. 보안 시험 13개 통과(다른 API·첫 화면은 여전히 403, 서명·기간 조작 404, 만료 410) | (이번 커밋)
 - 12-13 | 버그 | **뉴스 제목 번역 멈춤 고침**: 집 서버 Microsoft 번역이 401001(인증 실패)로 새 영어 기사가 원문으로 남던 것 — 지역(koreacentral) 리소스 키가 전 세계 주소에서 거절되고 지역 주소에선 통함(집 서버 콘솔 시험) → `api/azure-translator.txt` 둘째 줄에 지역이 있으면 지역 주소로 보냄 | (이번 커밋)
 - 12-13 | 기능 | **모의투자 실무 테스트 봇·성적표** (Gemini 작성·Claude 검수, 사용자 「1번」): `scripts/paper_bot.py` 한 계좌(1,000만)를 전략 3개(조건검색 다음 날 시가·갭 눌림·종가→시가)가 1/3씩 나눠 쓰고 주문마다 전략 꼬리표(logs/paperlab/state.json), 같은 종목 두 전략 금지·하루 30건·연속 오류 5번 멈춤·KIS 시세는 주문 직전 2종목까지 / `scripts/paper_report.py` 전략별·계좌 전체·수동 성적 / app.py `STOCKVIEW_PAPER_ONLY=1` 시험 서버 가벼운 모드(스케줄 30→3개, 기본값은 그대로 30개 확인) | (이번 커밋)
 - 12-12 | 개선 | **모의투자 조회 빈틈을 분봉 고가·저가로 메우기** (실무 테스트 0단계, Gemini 작성·Claude 정답표 검수): 10초×최근 30건 조회 사이가 비면(12-11 하루 3,564건) 그 구간 1분봉으로 미체결 지정가 판정 — 주문한 분은 빼고 다음 분부터, 지정가보다 유리하게 갔으면 남은 수량 전부·딱 닿기만 했으면 그 분 거래량까지(on_trade와 같은 규칙), 여러 분 이어서 채움, 체결 행 fill_src=gap_minute·화면 「분봉 보충」. 분봉은 같은 종목 30초 저장(빈틈 끝 분을 못 덮으면 새로). Claude 정답표 10개 통과(logs/analysis/paperlab/) | (이번 커밋)

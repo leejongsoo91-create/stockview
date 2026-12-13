@@ -209,6 +209,8 @@ def current_user() -> dict:
 @app.before_request
 def _access_gate():
     """Cloudflare를 거친 요청은 검증된 로그인 증명이 있어야만 (없으면 403). 관리자 전용 주소는 손님 거절."""
+    if request.path.startswith("/share/"):
+        return None                     # 가족 방 공유 링크(12-13) — 서명·기간을 share_page가 직접 확인, 리포트 한 편만
     u = current_user()
     if u["uid"] is None:
         return jsonify({"error": "로그인 증명이 없거나 올바르지 않음"}), 403
@@ -216,7 +218,7 @@ def _access_gate():
         return jsonify({"error": "관리자 전용"}), 403
 
 
-_OWNER_ONLY = ("/api/paper/", "/api/kis-status", "/api/cond-analysis/", "/api/sys-disk", "/api/daily-report-push", "/api/daily-report-raw", "/api/analysis-push", "/api/analysis-archive")          # 손님 금지 — 모의투자(12-03 뒤 사람별 계좌로 바꿀 때 뺀다)
+_OWNER_ONLY = ("/api/paper/", "/api/kis-status", "/api/cond-analysis/", "/api/sys-disk", "/api/daily-report-push", "/api/daily-report-raw", "/api/analysis-push", "/api/analysis-archive", "/api/daily-report-share/")          # 손님 금지 — 모의투자(12-03 뒤 사람별 계좌로 바꿀 때 뺀다)
 _owner_sids: set = set()                # 관리자 화면의 실시간 연결 — 모의투자 체결·계좌 알림은 여기로만
 
 
@@ -3579,6 +3581,110 @@ def daily_report_get_api(rid):
         return jsonify({"error": "없는 리포트"}), 404
     with open(p, encoding="utf-8") as f:
         return jsonify(json.load(f))
+
+
+# ── 가족 방 리포트 공유 링크 (12-13, 24시간) ─────────────────────────────────
+# 링크 = /share/<base64url("리포트이름.만료시각")>.<HMAC-SHA256 앞 32자>. 비밀 키는 집 서버 api/share-secret.txt
+# (없으면 처음 쓸 때 만든다 — 다른 곳에 옮길 필요 없음, 바꾸면 이전 링크가 모두 끊긴다).
+# Cloudflare Access는 on-stock.com/share/* 만 로그인 없이 통과(Bypass) — 그 밖의 주소는 그대로 로그인.
+# 공유 화면은 리포트 한 편만(읽기 전용), 다른 API·메뉴를 부르지 않는다. 쓰는 파일 2개도 /share/_a/ 아래로만 준다.
+SHARE_TTL = 24 * 3600
+_SHARE_ASSETS = {"style.css": ("static/css/style.css", "text/css"), "dailyreport.js": ("static/js/dailyreport.js", "application/javascript")}
+
+
+def _share_secret() -> bytes:
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "api", "share-secret.txt")
+    try:
+        with open(p, encoding="utf-8") as f:
+            k = f.read().strip()
+        if len(k) >= 32:
+            return k.encode()
+    except OSError:
+        pass
+    import secrets
+    k = secrets.token_hex(32)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(k + "\n")
+    return k.encode()
+
+
+def _share_sig(payload: str) -> str:
+    import hmac
+    return hmac.new(_share_secret(), payload.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def share_token(rid: str, exp: int) -> str:
+    payload = f"{rid}.{int(exp)}"
+    return base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=") + "." + _share_sig(payload)
+
+
+def share_check(token: str):
+    """(리포트 이름, 만료 시각, 상태) — 상태 'ok' | 'expired' | 'bad'."""
+    import hmac
+    try:
+        b, sig = token.rsplit(".", 1)
+        payload = base64.urlsafe_b64decode(b + "=" * (-len(b) % 4)).decode()
+        rid, exp = payload.rsplit(".", 1)
+        exp = int(exp)
+    except Exception:
+        return None, 0, "bad"
+    if not _DR_ID_RE.match(rid) or not hmac.compare_digest(sig, _share_sig(payload)):
+        return None, 0, "bad"
+    return rid, exp, ("ok" if time.time() < exp else "expired")
+
+
+@app.route("/api/daily-report-share/<rid>")
+def daily_report_share_api(rid):
+    """관리자만 — 리포트 공유 링크 만들기(24시간). auto_run이 가족 방 알림에 붙인다."""
+    if not _DR_ID_RE.match(rid) or not os.path.exists(os.path.join(DAILY_REPORT_DIR, rid + ".json")):
+        return jsonify({"error": "없는 리포트"}), 404
+    exp = int(time.time()) + SHARE_TTL
+    return jsonify({"path": "/share/" + share_token(rid, exp), "expires": exp})
+
+
+def _share_html(title: str, body: str, status: int):
+    from flask import make_response
+    r = make_response(f"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>{title}</title><link rel="stylesheet" href="/share/_a/style.css"></head>
+<body class="light-theme share-page">{body}</body></html>""", status)
+    r.headers.update({"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow",
+                      "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY"})
+    return r
+
+
+@app.route("/share/_a/<name>")
+def share_asset(name):
+    if name not in _SHARE_ASSETS:
+        return "", 404
+    rel, mime = _SHARE_ASSETS[name]
+    return send_from_directory(os.path.dirname(os.path.abspath(__file__)), rel, mimetype=mime, max_age=3600)
+
+
+@app.route("/share/<token>")
+def share_page(token):
+    rid, exp, st = share_check(token)
+    if st == "bad":
+        return _share_html("없는 링크", '<div class="share-msg"><div class="share-ic">🔗</div><h2>열 수 없는 링크예요</h2><p>주소가 잘못됐거나 바뀐 링크예요.</p></div>', 404)
+    end = datetime.fromtimestamp(exp).strftime("%m/%d %H:%M")
+    if st == "expired":
+        return _share_html("기간이 지난 링크", f'<div class="share-msg"><div class="share-ic">⌛</div><h2>기간이 지난 링크예요</h2><p>이 리포트는 {end}까지 볼 수 있었어요.<br>새 리포트는 가족 알림방의 가장 최근 알림에서 열어 주세요.</p></div>', 410)
+    p = os.path.join(DAILY_REPORT_DIR, rid + ".json")
+    if not os.path.exists(p):
+        return _share_html("없는 리포트", '<div class="share-msg"><div class="share-ic">📭</div><h2>리포트를 찾을 수 없어요</h2></div>', 404)
+    with open(p, encoding="utf-8") as f:
+        d = json.load(f)
+    data = json.dumps(d, ensure_ascii=False).replace("</", "<\\/")
+    lst = json.dumps([{"id": d.get("id"), "title": d.get("title")}], ensure_ascii=False).replace("</", "<\\/")
+    body = f"""<div class="share-bar"><b>📈 StockView 리포트</b> · 공유 보기 <span class="share-left" data-exp="{exp}">⏳ {end}까지</span></div>
+<div id="dr-panel"></div><div class="share-foot">읽기 전용 · 이 리포트만 볼 수 있어요</div>
+<script>function _escHtml(s){{return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}}
+async function api(){{throw new Error('공유 보기')}}</script>
+<script src="/share/_a/dailyreport.js"></script>
+<script>_drList={lst};_drCur={data};_drLoaded=true;_drRender();
+(function(){{const e=document.querySelector('.share-left'),x=+e.dataset.exp*1000;function t(){{const m=Math.max(0,Math.floor((x-Date.now())/60000));e.textContent=m>0?'⏳ '+Math.floor(m/60)+'시간 '+(m%60)+'분 남음':'⌛ 기간 끝';}}t();setInterval(t,30000);}})();</script>"""
+    return _share_html(d.get("title") or "StockView 리포트", body, 200)
 
 
 @app.route("/api/daily-report-push", methods=["POST"])

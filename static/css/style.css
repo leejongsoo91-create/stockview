@@ -5175,3 +5175,16 @@ tr.earn-date-flash td {
   .earn-key-chips { width: 100%; }
   #view-earnings .earn-table-wrap { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 }
+
+/* 가족 방 공유 링크 화면 /share/<token> (12-13) */
+.share-page { margin: 0; background: var(--bg, #f4f5f8); }
+.share-page #dr-panel { display: block !important; max-width: 860px; margin: 0 auto; padding: 10px 12px 60px; }
+.share-bar { position: sticky; top: 0; z-index: 5; background: #312e81; color: #fff; padding: 10px 14px; font-size: 13px; }
+.share-bar b { font-size: 14px; }
+.share-left { display: inline-block; margin-left: 6px; background: rgba(255,255,255,.18); padding: 2px 9px; border-radius: 999px; font-size: 12px; }
+.share-foot { position: fixed; bottom: 0; left: 0; right: 0; background: #f8fafc; border-top: 1px solid #e5e7eb; padding: 8px 12px; font-size: 11.5px; color: #6b7280; text-align: center; }
+.share-msg { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 80vh; text-align: center; padding: 30px; }
+.share-ic { font-size: 48px; }
+.share-msg h2 { font-size: 18px; margin: 10px 0 6px; }
+.share-msg p { font-size: 14px; color: #6b7280; line-height: 1.6; }
+.share-page .dr-top select { pointer-events: none; }
