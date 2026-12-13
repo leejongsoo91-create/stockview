@@ -4093,7 +4093,7 @@ body.dr-lock { overflow: hidden; }
 .brief-signal-dir { font-size: 12px; font-weight: 700; width: 34px; flex-shrink: 0; }
 .brief-signal-dir.buy  { color: var(--up); }
 .brief-signal-dir.sell { color: var(--down); }
-.brief-signal-ticker { font-size: 12.5px; font-weight: 700; width: 56px; flex-shrink: 0; }
+.brief-signal-ticker { font-size: 12.5px; font-weight: 700; min-width: 56px; white-space: nowrap; flex-shrink: 0; }   /* 12-13 국내 코드(380540.KQ)가 이름 위로 겹치던 것 — 고정 폭 56px → 최소 폭 */
 .brief-signal-name {
   font-size: 12px;
   color: var(--muted);
