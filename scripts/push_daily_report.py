@@ -22,7 +22,43 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KST = timezone(timedelta(hours=9))
 
 
-def bundle(d: str, rid: str) -> dict:
+WEEKEND_TITLES = {
+    'sat_am': '📊 토 아침 · 주간 리포트',
+    'sat_pm': '🗞 토 밤 · 주말 뉴스',
+    'sun_am': '🗞 일 아침 · 주말 뉴스',
+    'sun_pm': '📊 일 밤 · 전망 리포트',
+    'weekend_am': '🗞 주말 뉴스',
+    'weekend_pm': '🗞 주말 뉴스',
+}
+
+
+def _walk_ids(o, out):
+    if isinstance(o, dict):
+        if isinstance(o.get('id'), str):
+            out[o['id']] = o
+        for v in o.values():
+            _walk_ids(v, out)
+    elif isinstance(o, list):
+        for v in o:
+            _walk_ids(v, out)
+
+
+def _walk_used(o, out):
+    if isinstance(o, dict):
+        for k in ('src', 'picks', 'ref'):
+            v = o.get(k)
+            if isinstance(v, list):
+                out.update(x for x in v if isinstance(x, str))
+            elif isinstance(v, str) and v:
+                out.add(v)
+        for v in o.values():
+            _walk_used(v, out)
+    elif isinstance(o, list):
+        for v in o:
+            _walk_used(v, out)
+
+
+def bundle(d: str, rid: str, kind_override: str = '') -> dict:
     R = json.load(open(os.path.join(d, 'report.json'), encoding='utf-8'))
     F = json.load(open(os.path.join(d, 'facts.json'), encoding='utf-8'))
     V = json.load(open(os.path.join(d, 'verify.json'), encoding='utf-8'))
@@ -34,13 +70,10 @@ def bundle(d: str, rid: str) -> dict:
     worklog = open(p, encoding='utf-8').read() if os.path.exists(p) else ''
 
     ids = {}
-    for sec in F.values():
-        if isinstance(sec, list):
-            for x in sec:
-                if isinstance(x, dict) and isinstance(x.get('id'), str):
-                    ids[x['id']] = x
-    # 보고서에서 쓴 근거만 (기사 정리 칸 포함)
+    _walk_ids(F, ids)
+    # 보고서에서 쓴 근거만 (기사 정리·주말 뉴스 칸 포함)
     used = set(V.get('used') or [])
+    _walk_used(R, used)
     for st in R.get('stories', []):
         used.update(st.get('src') or [])
     for a in R.get('articles', []):
@@ -55,8 +88,26 @@ def bundle(d: str, rid: str) -> dict:
                           'summary': o.get('summary') or o.get('lead'), 'market': o.get('market')}
         elif k.startswith('I'):
             sources[k] = {'t': 'num', 'label': f"{o.get('name')} {o.get('value')} ({o.get('change_pct')}%)"}
-        elif k.startswith('S'):
+        elif k.startswith('S') and not k.startswith('SC'):
             sources[k] = {'t': 'num', 'label': f"{o.get('name')}({o.get('etf')}) {o.get('pct')}%"}
+        elif k.startswith('SC'):
+            sources[k] = {'t': 'num', 'label': f"{o.get('date')}({o.get('dow')}) {o.get('event')} · {o.get('time') or ''}"}
+        elif k.startswith('WK'):
+            wk_k = o.get('kind') or ''
+            if wk_k == 'index_weekly':
+                sources[k] = {'t': 'num', 'label': f"{o.get('name')} 주간 {o.get('week_change_pct')}% (마감 {o.get('end_value')})"}
+            elif wk_k == 'kr_flow_weekly':
+                sources[k] = {'t': 'num', 'label': f"{o.get('market')} 주간 수급({o.get('days')}일) 외국인 {o.get('foreign_eok')}억 · 기관 {o.get('institution_eok')}억"}
+            elif wk_k in ('kr_sector_weekly', 'us_sector_weekly'):
+                sources[k] = {'t': 'num', 'label': f"{o.get('sector')} 주간 {o.get('week_pct')}% ({o.get('days')}일)"}
+            else:
+                sources[k] = {'t': 'num', 'label': f"{o.get('name')} 주간 {o.get('week_pct')}% (마감 {o.get('end_price')})"}
+        elif k.startswith('PW'):
+            sources[k] = {'t': 'doc', 'label': f"이전 주말판({o.get('edition')}) — {o.get('headline')}"}
+        elif k.startswith('MS'):
+            wp = o.get('week_pct')
+            wp_s = f"주간 {wp:+.2f}%" if wp is not None else f"최근 {o.get('last_day_pct')}%"
+            sources[k] = {'t': 'num', 'label': f"내 종목 {o.get('name')}({o.get('ticker')}) {wp_s}"}
         elif k.startswith('M'):
             sources[k] = {'t': 'num', 'label': f"{o.get('name')} {o.get('last')}{o.get('unit') or ''} ({o.get('date')}, {o.get('src')})"}
         elif k.startswith('R'):
@@ -95,29 +146,52 @@ def bundle(d: str, rid: str) -> dict:
              'kinds': V.get('kinds'), 'used': len(V.get('used', [])),
              'card': V.get('card'), 'repeats': V.get('repeats'), 'long_sents': (V.get('long_sents') or [])[:10],
              'used_news': sum(1 for x in V.get('used', []) if str(x).startswith('N')), 'news_total': len(F.get('news', []))}
-    kind = rid.rsplit('-', 1)[1]
+    kind = kind_override or (R.get('edition') if R.get('edition') in WEEKEND_TITLES else '') or rid.rsplit('-', 1)[1]
+    md_s = f"{rid[5:7].lstrip('0')}/{rid[8:10].lstrip('0')}"
+    if kind in WEEKEND_TITLES:
+        title = f"{WEEKEND_TITLES[kind]} {md_s}"
+    else:
+        title = ('🌅 아침 시황' if kind == 'morning' else '🌙 국내 마감·미장 전') + f" {md_s}"
+    mkt = {'indices': F.get('indices'), 'sectors': F.get('sector_etf_us'),
+           'breadth': F.get('breadth'), 'fear_greed': F.get('fear_greed'),
+           'us_sectors': F.get('us_sectors'),   # 12-07 미국 업종별 흐름(히트맵 업종)
+           'bigtech': F.get('bigtech'), 'crypto': F.get('crypto'),          # 12-07 빅테크 7·크립토 관련주
+           'us_premarket': F.get('us_premarket'), 'kr_flow': F.get('kr_flow'), 'kr_peers': F.get('kr_peers'),
+           'kr_news': F.get('kr_news'), 'flow': F.get('flow')}   # 12-08 국내 종목 이슈 · 수급
+    if kind in WEEKEND_TITLES or F.get('is_weekend'):
+        mkt.update({
+            'weekend_numbers': F.get('weekend_numbers'),
+            'weekly_summary': F.get('weekly_summary'),
+            'schedule_next_week': F.get('schedule_next_week'),
+            'crypto_info': F.get('crypto_info'),
+            'kr_report_digest': F.get('kr_report_digest'),
+            'my_stocks_data': F.get('my_stocks_data'),
+        })
     return {
         'id': rid, 'date': rid[:10], 'kind': kind,
-        'title': ('🌅 아침 시황' if kind == 'morning' else '🌙 국내 마감·미장 전') + f" {rid[5:7].lstrip('0')}/{rid[8:10].lstrip('0')}",
+        'title': title,
         'headline': R.get('headline'), 'made_at': datetime.now(KST).isoformat(timespec='minutes'),
         'basis': F.get('note'), 'writer': 'Gemini', 'checker': os.environ.get('DR_CHECKER', 'Claude'),
         'report': R, 'sources': sources, 'trust': trust, 'worklog': worklog, 'report_md': report_md,
-        'market': {'indices': F.get('indices'), 'sectors': F.get('sector_etf_us'),
-                   'breadth': F.get('breadth'), 'fear_greed': F.get('fear_greed'),
-                   'us_sectors': F.get('us_sectors'),   # 12-07 미국 업종별 흐름(히트맵 업종)
-                   'bigtech': F.get('bigtech'), 'crypto': F.get('crypto'),          # 12-07 빅테크 7·크립토 관련주
-                   'us_premarket': F.get('us_premarket'), 'kr_flow': F.get('kr_flow'), 'kr_peers': F.get('kr_peers'),
-                   'kr_news': F.get('kr_news'), 'flow': F.get('flow')},   # 12-08 국내 종목 이슈 · 수급
+        'market': mkt,
     }
 
 
 if __name__ == '__main__':
-    if len(sys.argv) < 3:
+    pos = [a for a in sys.argv[1:] if not a.startswith('--')]
+    # --kind <value> 값을 위치 인자에서 제외
+    kind_override = ''
+    if '--kind' in sys.argv:
+        ki = sys.argv.index('--kind')
+        if ki + 1 < len(sys.argv):
+            kind_override = sys.argv[ki + 1]
+            pos = [a for idx, a in enumerate(sys.argv[1:], 1) if not a.startswith('--') and idx != ki + 1]
+    if len(pos) < 2:
         sys.exit(__doc__)
-    b = bundle(sys.argv[1], sys.argv[2])
+    b = bundle(pos[0], pos[1], kind_override=kind_override)
     if '--no-raw' not in sys.argv:
-        b['raw_files'] = {n: open(os.path.join(sys.argv[1], n), encoding='utf-8').read()
-                          for n in sorted(os.listdir(sys.argv[1])) if n.endswith(('.json', '.md')) and not n.startswith('.')}
+        b['raw_files'] = {n: open(os.path.join(pos[0], n), encoding='utf-8').read()
+                          for n in sorted(os.listdir(pos[0])) if n.endswith(('.json', '.md')) and not n.startswith('.')}
     if '--local' in sys.argv:
         base = 'http://127.0.0.1:5001'
     else:

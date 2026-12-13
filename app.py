@@ -3545,7 +3545,7 @@ def report_digest_api():
 
 
 DAILY_REPORT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "daily_reports")
-_DR_ID_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-(morning|evening)$")
+_DR_ID_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-(morning|evening|sat_am|sat_pm|sun_am|sun_pm)$")
 
 
 @app.route("/api/daily-report")
@@ -3693,7 +3693,7 @@ def daily_report_push_api():
     d = request.get_json(silent=True) or {}
     rid = str(d.get("id") or "")
     if not _DR_ID_RE.match(rid) or not isinstance(d.get("report"), dict):
-        return jsonify({"error": "id(YYYY-MM-DD-morning|evening)와 report가 필요"}), 400
+        return jsonify({"error": "id(YYYY-MM-DD-morning|evening|sat_am|sat_pm|sun_am|sun_pm)와 report가 필요"}), 400
     files = d.pop("raw_files", None) or {}
     saved = _dr_save_raw(rid, files) if files else None
     if isinstance(saved, tuple):
