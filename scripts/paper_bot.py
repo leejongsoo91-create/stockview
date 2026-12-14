@@ -25,7 +25,7 @@ import requests
 
 # ── 전략·안전 설정 묶음 (숫자는 여기서 한 번에 조정) ────────────────────────────
 CONFIG: dict = {
-    "start_cash": 10_000_000,         # 새 회차 시작 자금 (1,000만 원)
+    "start_cash": 30_000_000,         # 새 회차 시작 자금 (3,000만 원 — 12-14 사용자: 1,000만 원이면 종목당 약 67만 원이라 SK하이닉스 등 대형주 1주도 못 삼)
     "budget_fraction": 1.0 / 3.0,     # 전략당 배정 비중 (계좌의 1/3)
     "max_daily_orders": 30,           # 하루 최대 주문 건수 (3전략 합산)
     "max_consecutive_errors": 5,      # 연속 오류 5회 시 그날 멈춤
@@ -516,11 +516,30 @@ class PaperBot:
                 self.state.save()
         return bool(ce.get("halted"))
 
+    def _skip_once(self, server_now: datetime, strat: str, code: str, kind: str, **kw) -> None:
+        """12-14: 같은 날·같은 전략·같은 종목의 같은 생략 이유는 한 번만 기록(성적표 기록이 반복으로 가득 차던 것)."""
+        key = (server_now.strftime("%Y-%m-%d"), strat, code, kind)
+        seen = self.__dict__.setdefault("_skip_seen", set())
+        if key in seen:
+            return
+        seen.add(key)
+        self.logger.write(server_now, strat, "skip", code=code, **kw)
+
     # ── 회차·체결·전략별 예산·종목 소유권 관리 ─────────────────────────────
     def _ensure_round(self, st: dict, server_now: datetime) -> dict:
         if st.get("round"):
             rid = st["round"].get("id")
             sc = int(st["round"].get("start_cash") or CONFIG["start_cash"])
+            # 12-14: 시작 자금(CONFIG)을 바꾸면 장 시작 전(09:00 전)에 한 번 새 회차 — 장중에는 바꾸지 않는다
+            if sc != int(CONFIG["start_cash"]) and server_now.strftime("%H:%M") < "09:00" and not self.dry_run:
+                amt = int(CONFIG["start_cash"])
+                res = self.client.reset_round(amt)
+                new_st = res.get("state") or self.client.get_state()
+                nrid = (new_st.get("round") or {}).get("id")
+                self.state.reset_for_round(nrid, amt)
+                self.logger.write(server_now, self.strategies[0], "reset", amount=amt, round_id=nrid,
+                                  reason=f"시작 자금 변경({sc:,}원 → {amt:,}원)으로 새 회차 — 이전 회차 보유분은 정리됨")
+                return new_st
             if self.state.data.get("round_id") is None:
                 self.state.data["round_id"] = rid
                 self.state.data["start_cash"] = sc
@@ -1145,11 +1164,10 @@ class PaperBot:
                         self.logger.write(server_now, strat, "skip", code=code, name=name, reason=f"기준가({kr_px}원) 최소가 미만")
                         continue
                     if kr_px > 0 and self._calc_buy_qty(budget, "market", None, kr_px) <= 0:
-                        self.logger.write(
-                            server_now, strat, "skip", code=code, name=name, side="buy",
-                            spent=round(binfo["spent"]), budget_cap=round(binfo["budget_cap"]),
-                            remaining=round(binfo["remaining"]),
-                            reason=f"전략 예산 부족으로 매수 생략(남은 예산 {binfo['remaining']:,.0f}원, 추정가 {kr_px:,}원)",
+                        self._skip_once(server_now, strat, code, "slot",
+                            name=name, side="buy", spent=round(binfo["spent"]), budget_cap=round(binfo["budget_cap"]),
+                            remaining=round(binfo["remaining"]), slot_budget=round(budget),
+                            reason=f"종목당 한도(약 {budget:,.0f}원)보다 1주 가격({kr_px:,}원)이 비싸 매수 생략 — 오늘은 이 종목 다시 기록 안 함",
                         )
                         continue
                     if not self.client.can_quote(code):
@@ -1331,11 +1349,10 @@ class PaperBot:
                         )
                         break
                     if self._calc_buy_qty(budget, "limit", cand["price"], cand["price"]) <= 0:
-                        self.logger.write(
-                            server_now, strat, "skip", code=code, name=name, side="buy",
-                            spent=round(binfo["spent"]), budget_cap=round(binfo["budget_cap"]),
-                            remaining=round(binfo["remaining"]),
-                            reason=f"전략 예산 부족으로 매수 생략(남은 예산 {binfo['remaining']:,.0f}원, 추정가 {cand['price']:,}원)",
+                        self._skip_once(server_now, strat, code, "slot",
+                            name=name, side="buy", spent=round(binfo["spent"]), budget_cap=round(binfo["budget_cap"]),
+                            remaining=round(binfo["remaining"]), slot_budget=round(budget),
+                            reason=f"종목당 한도(약 {budget:,.0f}원)보다 1주 가격({cand['price']:,}원)이 비싸 매수 생략 — 오늘은 이 종목 다시 기록 안 함",
                         )
                         continue
                     if not self.client.can_quote(code):
@@ -1592,11 +1609,10 @@ class PaperBot:
                     binfo = self._strategy_budget_info(strat, st)
                     budget = min(binfo["budget_cap"] * float(cfg["slot_fraction"]), binfo["effective_buy_limit"])
                     if kr_px > 0 and self._calc_buy_qty(budget, "market", None, kr_px) <= 0:
-                        self.logger.write(
-                            server_now, strat, "skip", code=code, name=name, side="buy",
-                            spent=round(binfo["spent"]), budget_cap=round(binfo["budget_cap"]),
-                            remaining=round(binfo["remaining"]),
-                            reason=f"전략 예산 부족으로 매수 생략(남은 예산 {binfo['remaining']:,.0f}원)",
+                        self._skip_once(server_now, strat, code, "slot",
+                            name=name, side="buy", spent=round(binfo["spent"]), budget_cap=round(binfo["budget_cap"]),
+                            remaining=round(binfo["remaining"]), slot_budget=round(budget),
+                            reason=f"종목당 한도(약 {budget:,.0f}원)보다 1주 가격({kr_px:,}원)이 비싸 매수 생략 — 오늘은 이 종목 다시 기록 안 함",
                         )
                         continue
                     if not self.client.can_quote(code):
