@@ -1086,6 +1086,10 @@ class PaperBot:
             code = str(r.get("code") or "").strip().zfill(6)
             if not code.isdigit():
                 continue
+            # 12-15 LS 검색식 38개(ls_…)·우량주판(pre_blue) 추가 — 회차 도중 후보 기준이 바뀌지 않게 기존 12개만 본다
+            pid = str(r.get("preset") or "")
+            if pid.startswith("ls_") or pid == "pre_blue":
+                continue
             rec = by_code.setdefault(
                 code,
                 {

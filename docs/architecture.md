@@ -31,7 +31,7 @@
 | `data_fetcher.py` (~3,590줄) | 공통 | 모든 외부 수집·파싱·신호 계산·음성 브리핑. `# ── 섹션명 ──` 헤더로 구분, **모듈 분리 금지** |
 | `kis.py` | KR | 한국투자증권 KIS Open API **조회 전용**(11-26) — 토큰 파일 캐시(`api/kis_token_real.json`), 초당 약 3건이라 0.35초 간격 줄 세우기. 공매도·신용잔고·투자자별. 주문 함수 없음 |
 | `paper.py` | KR | 💹 모의투자 가상계좌(11-26) — 세션·통합 주문(시간대 자동 `auto_session`)·호가 단위·체결 계산·회차·평가. `data/paper.sqlite`. 결정 009 |
-| `condsearch.py` | KR | 🎯 조건검색기(11-26) — 사용자 조건검색식 프리셋 12개(단타: 시가급등예상·시초가 갭상승·떡상이·떡상이 마이너스·오돌이·오돌이(중대장)·DayUp 오돌이·5분봉강지세력주 / 스윙: 역매공파1·역매공파224·스중필터링안정화·파캔장), 조건식(and/or) 해석, 참/거짓/모름 3단 거르기(시세+일봉 → 후보 네이버 1분봉 → 마지막 후보 KIS), 잡힌 기록·수익. `data/cond_daily.json.gz`(아침 일봉 요약)·`data/cond_hits.sqlite`(표 hits·**snaps**·**outcomes**) · 12-06 신호 분석 원자료(결정 012): `data/cond_scans/날짜.jsonl.gz`(검색마다 전체 결과)·`data/cond_bars/날짜.json.gz`(장 마감 뒤 1분봉 원본)·`data/cond_counts.json`(그날 검색 횟수, 재시작해도 이어 셈) |
+| `condsearch.py` | KR | 🎯 조건검색기(11-26) — 사용자 조건검색식 프리셋 12개(단타: 시가급등예상·시초가 갭상승·떡상이·떡상이 마이너스·오돌이·오돌이(중대장)·DayUp 오돌이·5분봉강지세력주 / 스윙: 역매공파1·역매공파224·스중필터링안정화·파캔장), 조건식(and/or) 해석, 참/거짓/모름 3단 거르기(시세+일봉 → 후보 네이버 1분봉 → 마지막 후보 KIS), 잡힌 기록·수익. `data/cond_daily.json.gz`(아침 일봉 요약)·`data/cond_hits.sqlite`(표 hits·**snaps**·**outcomes**) · 12-06 신호 분석 원자료(결정 012): `data/cond_scans/날짜.jsonl.gz`(검색마다 전체 결과)·`data/cond_bars/날짜.json.gz`(장 마감 뒤 1분봉 원본)·`data/cond_counts.json`(그날 검색 횟수, 재시작해도 이어 셈) · 12-15 LS증권 검색식 38개 — `data/ls_conditions.json`(`scripts/acf_decode.py --server`가 .ACF에서 생성)을 읽어 조건 번호대로 계산(`_ls_presets`), 일봉만 쓰는 것은 30분마다 |
 | `cache.py` | 공통 | Thread-Safe TTL 캐시 (stale-while-revalidate, 200회마다 방치 항목 정리) |
 | `templates/index.html` | 공통 | SPA 단일 HTML (10탭, 💹 모의투자 11-26) |
 | `static/js/main.js` | 공통 | 뷰 전환, 홈, 뉴스, 소켓, 공용 헬퍼(`signalBadgeHtml`, `makeNotesStore`, CSV 등) |

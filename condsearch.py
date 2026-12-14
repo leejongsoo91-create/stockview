@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import array
 import gzip
+import hashlib
 import json
 import logging
 import os
@@ -48,8 +49,9 @@ SCANS_DIR = os.path.join(_DIR, "cond_scans")             # 검색마다 전체 �
 BARS_DIR = os.path.join(_DIR, "cond_bars")               # 장 마감 뒤 잡힌·빠진·대조군 종목 1분봉 원본 (다시 못 받는 자료)
 
 WIN = 140                       # 계산에 쓰는 최근 일봉 수 (50봉 안 조건 + 일목 52+25봉)
+CX_N = 470                      # 그 앞 종가만 더 (12-15 LS 검색식 448일 단순이평 + 최근 20일 비교 — WIN과 합쳐 610개)
 EMA_P = (5, 15, 20, 60, 112, 150, 224, 448, 500, 600)
-FILE_VER = 4   # 3: 1분봉 거래량을 분당 값으로 바로잡음(11-27) · 4: 전일 넥스트 애프터 5분봉(p5x) 추가(11-27)
+FILE_VER = 5   # 5: LS 검색식 448일 단순이평용 앞쪽 종가(cx) 추가(12-15) · 3: 1분봉 거래량을 분당 값으로 바로잡음(11-27) · 4: 전일 넥스트 애프터 5분봉(p5x) 추가(11-27)
 KIS_CAP = 40                    # 프리셋 하나가 한 번에 KIS로 확인하는 최대 종목 수
 _MIN_URL = ("https://api.stock.naver.com/chart/domestic/item/{code}/minute"
             "?startDateTime={d}0900&endDateTime={d}{end}")
@@ -152,6 +154,25 @@ def eval_node(node, vals: dict):
     return AND(*xs) if node[0] == "and" else OR(*xs)
 
 
+def eval_lazy(node, conds: dict, c):
+    """eval_node와 같은 답 — 조건을 앞에서부터 계산하다 답이 정해지면 멈춘다 (1차 거르기용, 12-15 프리셋 50개)."""
+    if node[0] == "k":
+        try:
+            return conds[node[1]][1](c)
+        except (TypeError, ZeroDivisionError, IndexError, KeyError):
+            return None
+    is_and, r = node[0] == "and", (True if node[0] == "and" else False)
+    for n in node[1]:
+        x = eval_lazy(n, conds, c)
+        if is_and and x is False:
+            return False
+        if not is_and and x is True:
+            return True
+        if x is None:
+            r = None
+    return r
+
+
 # ── 지표 ──────────────────────────────────────────────────────────────────
 def _ema_series(closes, p, seed, start_index):
     """closes 전체에 대한 지수이평. start_index = 이 목록 첫 봉의 전체 봉 번호(0부터). 봉 수가 p 미만인 자리는 None."""
@@ -214,6 +235,7 @@ class Day:
         self.v = rec["v"] + [q.get("volume") if "volume" in q else 0]
         self.val = [c * v for c, v in zip(rec["c"], rec["v"])] + [q.get("value") if "value" in q else 0]
         self.start = rec["n"] - len(rec["c"])          # 목록 첫 봉의 전체 봉 번호
+        self.cx = rec.get("cx") or []                   # 그 앞 종가 (단순이평 224·448용, 12-15 — 옛 파일엔 없음)
         self.seed = rec["seed"]
         self._ema, self._ichi = {}, None
 
@@ -799,16 +821,632 @@ def _pre():
             "window": "08:30~09:00 (2분마다)"}
 
 
+# ── LS증권 검색식(.ACF) — 조건 번호를 그대로 계산 (12-15) ─────────────────────
+# 원본: 사용자 드라이브 「LS 증권 API 검색기」 52개 → scripts/acf_decode.py --server → data/ls_conditions.json.
+# 조건마다 (봉 주기, 조건 번호, 부번호, 값 18개, 며칠 전 기준 shift, 최근 win봉, 그중 need번 이상, 제외 neg).
+# 번호의 뜻은 LS 공식 문서가 없어 위 11개 프리셋(같은 검색식을 키움식으로 옮긴 것)과 맞대어 풀었다.
+# 확실하지 않은 번호는 라벨에 「⚠추정」, 풀지 못한 번호는 「⚠해독 못함」(판정하지 않고 통과)으로 표시한다.
+LS_FILE = os.path.join(_DIR, "ls_conditions.json")
+# 위 손으로 옮긴 프리셋과 같은 검색식 — LS 원본과 조건·숫자를 맞춰 두었으므로 LS 해석기로 따로 돌리지 않는다
+LS_SAME = {"단타_시가급등예상": "pre", "단타 떡상이": "ddeok", "단타_떡상이마이너스": "ddeok2", "단스-오돌이(단테)": "odol",
+           "단스_오돌이(중대장)": "odol2", "단스_dayup오돌이": "dayup", "단스_5분봉강지세력주": "force5",
+           "스윙_역매공파1": "ymgp", "스윙_역매공파224": "ymgp224", "스중_스중필터링 안정화": "sjfilter", "스윙_파캔장": "pkj",
+           "단타_시가급등예상(우량주)": "pre_blue"}
+# 30·60분봉 224선은 30분봉 224개(약 17거래일)·60분봉 224개(약 34거래일)가 필요한데, 무료 분봉(네이버)은 1주 치뿐이라 계산 불가
+LS_OFF = {"단스_30분봉강지세력주": "30분봉 224선에 30분봉 224개(약 17거래일)가 필요한데 무료 분봉은 1주 치뿐이라 계산할 수 없음",
+          "단스_60분봉강지세력주": "60분봉 224선에 60분봉 224개(약 34거래일)가 필요한데 무료 분봉은 1주 치뿐이라 계산할 수 없음"}
+_PX = ("시가", "고가", "저가", "종가")
+_OPS = {"00": ("<", lambda a, b: a < b), "01": ("≤", lambda a, b: a <= b),
+        "02": (">", lambda a, b: a > b), "03": ("≥", lambda a, b: a >= b)}
+_STAT_POS = ("정리매매", "관리", "투자위험", "투자경고", "투자주의", "거래정지", "환기", "불성실공시", "단기과열")
+_UNIT = {"일봉": "일", "5분봉": "봉", "1분봉": "봉"}
+
+
+def _ga(w: str) -> str:
+    """받침 있으면 '이', 없으면 '가' (한글 아닌 끝 글자는 '가')."""
+    ch = w[-1] if w else "가"
+    return "이" if "가" <= ch <= "힣" and (ord(ch) - 0xAC00) % 28 else "가"
+
+
+def _fmt(x):
+    if isinstance(x, float) and x.is_integer():
+        x = int(x)
+    return f"{x:,}" if isinstance(x, int) else f"{x:g}"
+
+
+def _rng(lo, hi, unit=""):
+    if hi in (0, None) or hi >= 99999:
+        return f"{_fmt(lo)}{unit} 이상"
+    if lo is None or lo <= -9999:
+        return f"{_fmt(hi)}{unit} 이하"
+    return f"{_fmt(lo)}{unit} ~ {_fmt(hi)}{unit}"
+
+
+def _in(v, lo, hi):
+    if v is None:
+        return None
+    if hi in (0, None) or hi >= 99999:
+        return v >= lo
+    return lo <= v <= hi
+
+
+class _Bars:
+    """봉 묶음 하나(일봉·5분봉·1분봉) — 지표는 처음 부를 때 계산해 둔다."""
+
+    def __init__(self, o, h, l, c, v, val=None, ema=None, pre_c=None):
+        self.o, self.h, self.l, self.c, self.v = o, h, l, c, v
+        self.pre_c = pre_c or []      # 목록 앞쪽 종가 (일봉 단순이평용)
+        self.val = val if val is not None else [None if x is None or y is None else x * y for x, y in zip(c, v)]
+        self.n = len(c)
+        self._ema_fn, self._k = ema, {}
+
+    def px(self, t):
+        return (self.o, self.h, self.l, self.c)[int(t)]
+
+    def _get(self, key, fn):
+        if key not in self._k:
+            self._k[key] = fn()
+        return self._k[key]
+
+    def ema(self, p):
+        return self._get(("ema", p), lambda: self._ema_fn(p) if self._ema_fn else _ema_series(self.c, p, None, 0))
+
+    def sma(self, p):
+        return self._get(("sma", p), lambda: _sma_series(self.pre_c + self.c, p)[len(self.pre_c):])
+
+    def line(self, p, t=3, kind="ema"):
+        """p == 1 이면 가격 자체(t = 0 시가 · 1 고가 · 2 저가 · 3 종가), 아니면 이평."""
+        if int(p) == 1:
+            return self.px(t)
+        return self.ema(int(p)) if kind == "ema" else self.sma(int(p))
+
+    def band(self, kind, p, k):
+        """(윗줄, 가운데, 아랫줄) — kind bb = 볼린저(단순이평 ± k·표준편차), env = 엔벨로프(단순이평 ± k%).
+        조건은 마지막 몇 봉만 보므로 부른 자리만 계산한다 (12-15 속도)."""
+        def make():
+            mid = self.sma(int(p))
+            if kind == "env":
+                return (_Lazy(self.n, lambda i: None if mid[i] is None else mid[i] * (1 + k / 100)), mid,
+                        _Lazy(self.n, lambda i: None if mid[i] is None else mid[i] * (1 - k / 100)))
+
+            def sd(i):
+                m = mid[i]
+                if m is None:
+                    return None
+                w = (self.pre_c + self.c)[len(self.pre_c) + i + 1 - int(p):len(self.pre_c) + i + 1] if i + 1 < int(p) else self.c[i + 1 - int(p):i + 1]
+                return (sum((x - m) ** 2 for x in w) / len(w)) ** 0.5
+            sds = _Lazy(self.n, sd)
+            return (_Lazy(self.n, lambda i: None if sds[i] is None else mid[i] + k * sds[i]), mid,
+                    _Lazy(self.n, lambda i: None if sds[i] is None else mid[i] - k * sds[i]))
+        return self._get((kind, p, k), make)
+
+    def ichi(self, a, b, c, which):
+        """일목균형표 — which 1 기준선(b) · 2 선행스팬1 · 3 선행스팬2 · 8 전환선(a, 추정). 선행스팬은 b−1봉 전에 계산한 값."""
+        def mid(j, n):
+            if j + 1 < n or j < 0:
+                return None
+            hh, ll = self.h[j + 1 - n:j + 1], self.l[j + 1 - n:j + 1]
+            if None in hh or None in ll:
+                return None
+            return (max(hh) + min(ll)) / 2
+
+        def at(i):
+            if which == 1:
+                return mid(i, int(b))
+            if which == 8:
+                return mid(i, int(a))
+            j = i - (int(b) - 1)
+            if which == 2:
+                t, kk = mid(j, int(a)), mid(j, int(b))
+                return None if t is None or kk is None else (t + kk) / 2
+            return mid(j, int(c))
+        return self._get(("ichi", a, b, c, which), lambda: _Lazy(self.n, at))
+
+    def sar(self, af, step, amax):
+        def calc():
+            n = self.n if self.h and self.h[-1] is not None else self.n - 1
+            return _sar(self.h[:n], self.l[:n], af, step, amax) + [None] * (self.n - n)
+        return self._get(("sar", af, step, amax), calc)
+
+    def macd(self, f, s, g):
+        def calc():
+            ef, es = _ema_series(self.c, int(f), None, 0), _ema_series(self.c, int(s), None, 0)
+            m = [None if x is None or y is None else x - y for x, y in zip(ef, es)]
+            first = next((i for i, x in enumerate(m) if x is not None), None)
+            sig = [None] * self.n
+            if first is not None:
+                tail = _ema_series(m[first:], int(g), None, 0)
+                sig[first:] = tail
+            return m, sig
+        return self._get(("macd", f, s, g), calc)
+
+
+class _Lazy:
+    """봉 자리별 값을 부를 때 계산하고 기억하는 목록 (b[i], len(b))."""
+    __slots__ = ("n", "fn", "memo")
+
+    def __init__(self, n, fn):
+        self.n, self.fn, self.memo = n, fn, {}
+
+    def __len__(self):
+        return self.n
+
+    def __getitem__(self, i):
+        if i < 0:
+            i += self.n
+        if not 0 <= i < self.n:
+            raise IndexError(i)
+        if i not in self.memo:
+            self.memo[i] = self.fn(i)
+        return self.memo[i]
+
+
+def _bars(c, period):
+    """조건이 쓰는 봉 묶음. 아직 없으면 None(모름)."""
+    cache = c.__dict__.setdefault("_lsb", {})
+    if period == "일봉":
+        key = ("d", id(c.d))
+        if key not in cache:
+            d = c.d
+            cache[key] = _Bars(d.o, d.h, d.l, d.c, d.v, d.val, d.ema, d.cx)
+        return cache[key]
+    if period == "5분봉":
+        if c.m5 is None:
+            return None
+        key = ("m5", id(c.m5))
+        if key not in cache:
+            m = c.m5
+            cache[key] = _Bars(m.o, m.h, m.l, m.c, m.v)
+            cache[key].m5 = m
+        return cache[key]
+    if period == "1분봉":
+        if not c.m1:
+            return None
+        key = ("m1", id(c.m1))
+        if key not in cache:
+            r = c.m1
+            cache[key] = _Bars(*[[x[i] for x in r] for i in range(1, 6)])
+        return cache[key]
+    return None
+
+
+def _cmp(op, a, b):
+    return None if a is None or b is None else _OPS[op][1](a, b)
+
+
+def _cross(x, y, i, up=True):
+    if i < 1:
+        return None
+    a0, a1, b0, b1 = x[i - 1], x[i], y[i - 1], y[i]
+    if a0 is None or a1 is None:
+        return None
+    if b0 is None or b1 is None:
+        return False
+    return (a0 <= b0 and a1 > b1) if up else (a0 >= b0 and a1 < b1)
+
+
+def _ls_one(cd):
+    """조건 하나 → (설명, 봉 i에서의 판정 fn(c, B, i), 필요한 것 set, 추정 여부).
+    봉에 매이지 않는 조건(종목 상태·재무·체결강도 등)은 i를 쓰지 않는다."""
+    code, sub, v, per = cd["code"], cd["sub"], cd["vals"], cd["period"]
+    pre = "" if per == "일봉" else per + " "
+    bu = "일" if per == "일봉" else "봉"
+    ma = lambda p: "가격" if int(p) == 1 else f"{_fmt(p)}{'일' if per == '일봉' else ''}선"   # noqa: E731
+    px = lambda t: _PX[int(t)]                                  # noqa: E731
+    G = "⚠추정 "
+
+    if code == "303499":    # 종목 상태 — 값 6~14 자리에 1인 상태를 뺀다
+        kinds = tuple(k for k, f in zip(_STAT_POS, v[6:15]) if f)
+        known = tuple(k for k in kinds if k != "불성실공시")
+        lbl = "제외: " + "·".join(kinds) + (" (불성실공시는 조회 못 함)" if "불성실공시" in kinds else "")
+        return lbl, (lambda c, B, i: c.status_ok(known)), {"status"}, "불성실공시" in kinds
+    if code == "300499":
+        return "보통주만 (우선주 제외)", (lambda c, B, i: True), set(), False
+    if code == "303999":    # 종목 종류 — 6 ETF · 10 ETN · 16 스팩, 그 밖 자리는 보통주만 검색하므로 이미 빠짐
+        spac = len(v) > 16 and v[16]
+        return ("ETF·ETN" + ("·스팩" if spac else "") + " 등 제외 (보통주만 검색)",
+                (lambda c, B, i: _no_spac(c) if spac else True), set(), False)
+
+    if code in ("009101", "000101"):     # 이평(또는 가격) A가 B를 뚫음
+        kind = "ema" if code[0:3] == "009" else "sma"
+        a, b, t, up = v[0], v[1], v[11], sub == "00"
+        na = px(t) if int(a) == 1 else ma(a)
+        lbl = f"{pre}{na}{_ga(na)} {ma(b)}을 {'위로' if up else '아래로'} 뚫음{'(단순)' if kind == 'sma' else ''}"
+        return lbl, (lambda c, B, i: _cross(B.line(a, t, kind), B.line(b, t, kind), i, up)), set(), False
+    if code in ("009103", "000103"):     # A op B
+        kind = "ema" if code[0:3] == "009" else "sma"
+        a, b, t = v[0], v[1], v[11]
+        na = px(t) if int(a) == 1 else ma(a)
+        nb = px(t) if int(b) == 1 else ma(b)
+        lbl = f"{pre}{na} {_OPS[sub][0]} {nb}{'(단순)' if kind == 'sma' else ''}"
+        return lbl, (lambda c, B, i: _cmp(sub, B.line(a, t, kind)[i], B.line(b, t, kind)[i])), set(), False
+    if code == "009191":                 # 가격(t)이 이평을 위로 뚫음
+        p, t = v[0], v[11]
+        return (f"{pre}{px(t)}가 {ma(p)}을 위로 뚫음",
+                (lambda c, B, i: _cross(B.px(t), B.ema(int(p)), i)), set(), False)
+    if code in ("009193", "000193"):     # 이평 op 가격(t)
+        kind = "ema" if code[0:3] == "009" else "sma"
+        p, t = v[0], v[11]
+        return (f"{pre}{ma(p)} {_OPS[sub][0]} {px(t)}{'(단순)' if kind == 'sma' else ''}",
+                (lambda c, B, i: _cmp(sub, B.line(p, t, kind)[i], B.px(t)[i])), set(), False)
+    if code == "009105":                 # 종가가 이평보다 lo% ~ hi%
+        p, lo, hi = v[0], v[9], v[10]
+        return (f"{pre}종가가 {ma(p)}보다 {_rng(lo, hi, '%')}",
+                (lambda c, B, i: _in(pct(B.c[i], B.ema(int(p))[i]), lo, hi)), set(), False)
+    if code in ("009106", "009107"):
+        p, rise = v[0], code == "009106"
+        def f(c, B, i, p=p, rise=rise):
+            e = B.ema(int(p))
+            if i < 1 or e[i] is None or e[i - 1] is None:
+                return None
+            return e[i] > e[i - 1] if rise else e[i] < e[i - 1]
+        return (("" if rise else G) + f"{pre}{ma(p)} {'오르는' if rise else '내리는'} 중 (전{bu}보다 {'높음' if rise else '낮음'})",
+                f, set(), not rise)
+    if code == "009115":                 # 두 이평(또는 가격) 간격 %
+        a, b, lo, hi = v[1], v[2], v[8], v[9]
+        if sub == "01":
+            lbl, rule = G + f"{pre}{ma(a)}과 {ma(b)} 간격 {_fmt(lo)}% 이하", (lambda g: None if g is None else g <= lo)
+        else:
+            lbl, rule = f"{pre}{ma(a)}과 {ma(b)} 간격 {_rng(lo, hi, '%')}", (lambda g: _in(g, lo, hi))
+        def f(c, B, i, a=a, b=b, rule=rule):
+            x, y = B.line(a)[i], B.line(b)[i]
+            return None if x is None or y is None else rule(_gap(x, y))
+        return lbl, f, set(), sub == "01"
+    if code == "009116":                 # 현재가 ÷ 이평 × 100
+        p, lo, hi = v[0], v[8], v[9]
+        if sub == "01":
+            return (G + f"{pre}현재가가 {ma(p)}의 {_fmt(lo)}% 이하",
+                    (lambda c, B, i: None if B.ema(int(p))[i] is None else B.c[i] / B.ema(int(p))[i] * 100 <= lo), set(), True)
+        return (f"{pre}현재가가 {ma(p)}의 {_rng(lo, hi, '%')}",
+                (lambda c, B, i: None if B.ema(int(p))[i] is None else _in(B.c[i] / B.ema(int(p))[i] * 100, lo, hi)), set(), False)
+    if code == "009306":                 # 이평 배열
+        a, b, c3, rev = v[0], v[1], v[2], sub == "01"
+        def f(c, B, i, a=a, b=b, c3=c3, rev=rev):
+            x, y, z = B.ema(int(a))[i], B.ema(int(b))[i], B.ema(int(c3))[i]
+            if None in (x, y, z):
+                return None
+            return x < y < z if rev else x > y > z
+        return f"{pre}{_fmt(a)}·{_fmt(b)}·{_fmt(c3)}선 {'역배열' if rev else '정배열'}", f, set(), False
+    if code == "000505":                 # 종가 ÷ 단순이평 × 100
+        p, lo, hi = v[0], v[6], v[7]
+        return (f"{pre}종가가 {ma(p)}(단순)의 {_rng(lo, hi, '%')}",
+                (lambda c, B, i: None if B.sma(int(p))[i] is None else _in(B.c[i] / B.sma(int(p))[i] * 100, lo, hi)), set(), False)
+    if code == "000595":                 # A ÷ B × 100 (단순)
+        a, b, lo, hi = v[0], v[1], v[6], v[7]
+        def f(c, B, i, a=a, b=b):
+            x, y = B.line(a, 3, "sma")[i], B.line(b, 3, "sma")[i]
+            return None if x is None or not y else _in(x / y * 100, lo, hi)
+        na = "종가" if int(a) == 1 else ma(a)
+        return f"{pre}{na}{_ga(na)} {ma(b)}(단순)의 {_rng(lo, hi, '%')}", f, set(), False
+    if code in ("000601", "000603", "000615"):   # 일목균형표
+        a, b, c3 = v[0], v[1], v[2]
+        nm = {1: f"기준선({_fmt(b)})", 2: "선행스팬1", 3: "선행스팬2", 8: f"전환선({_fmt(a)})"}
+        if code == "000601":
+            w = int(v[7])
+            return (f"{pre}종가가 일목 {nm.get(w, w)}을 위로 뚫음",
+                    (lambda c, B, i: _cross(B.c, B.ichi(a, b, c3, w), i)), set(), w == 8)
+        if code == "000603":
+            w = int(v[8])
+            return ((G if w == 8 else "") + f"{pre}종가 {_OPS[sub][0]} 일목 {nm.get(w, w)}",
+                    (lambda c, B, i: _cmp(sub, B.c[i], B.ichi(a, b, c3, w)[i])), set(), w == 8)
+        lo, hi = v[8], v[9]
+        return (G + f"{pre}종가가 일목 선행스팬2보다 {_rng(lo, hi, '%')}",
+                (lambda c, B, i: _in(pct(B.c[i], B.ichi(a, b, c3, 3)[i]), lo, hi)), set(), True)
+    if code in ("001501", "002301"):     # 가격이 볼린저·엔벨로프 윗줄을 위로 뚫음
+        kind = "bb" if code == "001501" else "env"
+        p, k, t = v[0], v[1], v[6]
+        nm = f"볼린저({_fmt(p)}·{_fmt(k)})" if kind == "bb" else f"엔벨로프({_fmt(p)}·{_fmt(k)}%)"
+        return (f"{pre}{px(t)}가 {nm} 윗줄을 위로 뚫음",
+                (lambda c, B, i: _cross(B.px(t), B.band(kind, p, k)[0], i)), set(), False)
+    if code in ("001503", "002303"):     # ⚠추정: 종가 op 밴드 줄 (값 7 = 3 윗줄 · 1 가운데)
+        kind = "bb" if code == "001503" else "env"
+        p, k, w = v[0], v[1], int(v[7])
+        li = {3: 0, 1: 1, 2: 2}.get(w, 0)
+        nm = f"볼린저({_fmt(p)}·{_fmt(k)})" if kind == "bb" else f"엔벨로프({_fmt(p)}·{_fmt(k)}%)"
+        return (G + f"{pre}종가 {_OPS[sub][0]} {nm} {('윗줄', '가운데', '아랫줄')[li]}",
+                (lambda c, B, i: _cmp(sub, B.c[i], B.band(kind, p, k)[li][i])), set(), True)
+    if code == "001515":                 # 가격이 볼린저 줄보다 lo% ~ hi%
+        p, k, t, w, lo, hi = v[0], v[1], v[6], int(v[7]), v[8], v[9]
+        return (f"{pre}{px(t)}가 볼린저({_fmt(p)}·{_fmt(k)}) {('윗줄', '가운데', '아랫줄')[w]}보다 {_rng(lo, hi, '%')}",
+                (lambda c, B, i: _in(pct(B.px(t)[i], B.band('bb', p, k)[w][i]), lo, hi)), set(), w != 0)
+    if code in ("002701", "002702"):     # ⚠추정 MACD
+        f_, s_, g_ = v[0], v[1], v[2]
+        if code == "002701":
+            return (G + f"{pre}MACD({_fmt(f_)}·{_fmt(s_)}·{_fmt(g_)})가 시그널선을 위로 뚫음",
+                    (lambda c, B, i: _cross(*B.macd(f_, s_, g_), i)), set(), True)
+        return (G + f"{pre}MACD({_fmt(f_)}·{_fmt(s_)}·{_fmt(g_)}) {_OPS[sub][0]} 시그널선",
+                (lambda c, B, i: _cmp(sub, B.macd(f_, s_, g_)[0][i], B.macd(f_, s_, g_)[1][i])), set(), True)
+    if code in ("003606", "003607", "003693"):   # 파라볼릭 SAR
+        af, st_, mx = v[0], v[1], v[2]
+        nm = f"파라볼릭 SAR({_fmt(af)}·{_fmt(st_)}·{_fmt(mx)})"
+
+        def s(B, i):
+            x = B.sar(af, st_, mx)
+            return x[i] if 0 <= i < len(x) else None
+        if code == "003606":
+            def f(c, B, i):
+                a, b = s(B, i), s(B, i - 1)
+                return None if a is None or b is None else a[1] and b[1]
+            return f"{pre}{nm} 오름세 유지", f, set(), False
+        if code == "003693" and sub == "00":
+            return f"{pre}{nm} < 종가 (오름세)", (lambda c, B, i: None if s(B, i) is None else s(B, i)[0] < B.c[i]), set(), False
+        to_up = code == "003693"
+        def f(c, B, i, to_up=to_up):
+            a, b = s(B, i), s(B, i - 1)
+            if a is None or b is None:
+                return None
+            return (not b[1] and a[1]) if to_up else (b[1] and not a[1])
+        return G + f"{pre}{nm} {'매수(오름세)' if to_up else '매도(내림세)'} 전환", f, set(), True
+
+    if code == "211305":                 # 봉 A의 가격 → 봉 B의 가격 등락 % (A = 값 6·7 · B = 8·9, 6·8 = 며칠 전)
+        oa, ta, ob, tb, lo, hi = v[6], v[7], v[8], v[9], v[10], v[11]
+        an = f"{'전' + bu + ' ' if oa else ''}{px(ta)}"
+        bn = f"{'전' + bu + ' ' if ob else ''}{px(tb)}"
+        def f(c, B, i):
+            a, b = B.px(ta)[i - int(oa)], B.px(tb)[i - int(ob)]
+            return _in(pct(b, a), lo, hi)
+        return f"{pre}{bn}가 {an}보다 {_rng(lo, hi, '%')} 높음", f, set(), False
+    if code == "212699":                 # 봉 A 가격 op 봉 B 가격
+        oa, ta, ob, tb = v[6], v[7], v[8], v[9]
+        an, bn = f"{'전' + bu + ' ' if oa else ''}{px(ta)}", f"{'전' + bu + ' ' if ob else ''}{px(tb)}"
+        return (f"{pre}{an} {_OPS[sub][0]} {bn}",
+                (lambda c, B, i: _cmp(sub, B.px(ta)[i - int(oa)], B.px(tb)[i - int(ob)])), set(), False)
+    if code == "212599":
+        x = v[6]
+        return (G + f"{pre}전{bu} 종가보다 {_fmt(x)}% 이상 오름",
+                (lambda c, B, i: _in(pct(B.c[i], B.c[i - 1]), x, None)), set(), True)
+    if code == "292005":
+        lo, hi = v[6], v[7]
+        return (f"{pre}종가가 시가보다 {_rng(lo, hi, '%')} 높음 (양봉)",
+                (lambda c, B, i: _in(pct(B.c[i], B.o[i]), lo, hi)), set(), False)
+    if code == "292105":                 # 거래량 ÷ 최근 N봉 평균
+        n, lo, hi = int(v[7]), v[10], v[11]
+        def f(c, B, i, n=n):
+            if i + 1 < n:
+                return False
+            w = [x for x in B.v[i + 1 - n:i + 1] if x is not None]
+            avg = sum(w) / n if len(w) == n else None
+            return None if not avg or B.v[i] is None else _in(B.v[i] / avg * 100, lo, hi)
+        return f"{pre}거래량이 최근 {n}{bu} 평균의 {_rng(lo, hi, '%')}", f, set(), False
+    if code == "210105":
+        lo, hi = v[6], v[7]
+        return (G + f"주가 {_rng(lo, hi, '원')}", (lambda c, B, i: _in(B.c[i], lo, hi)), set(), True)
+    if code == "214205":
+        lo, hi = v[7], v[8]
+        return (f"매도잔량비율 {_rng(lo, hi, '%')} (매도 잔량 ÷ 매수 잔량)",
+                (lambda c, B, i: _in(c.kval("ask_ratio"), lo, hi)), {"book"}, False)
+    if code == "219999":
+        h1, m1, h2, m2 = int(v[6]), int(v[7]), int(v[8]), int(v[9])
+        return (f"{h1}:{m1:02d} ~ {h2}:{m2:02d} 사이",
+                (lambda c, B, i: h1 * 60 + m1 <= c.now_hm <= h2 * 60 + m2), set(), False)
+    if code == "220105":
+        lo, hi = v[7], v[8]
+        return f"{pre}거래량 {_rng(lo, hi, '주')}", (lambda c, B, i: _in(B.v[i], lo, hi)), set(), False
+    if code == "220705":
+        lo, hi = v[8], v[9]
+        def f(c, B, i):
+            a, b = B.v[i], B.v[i - 1]
+            return None if a is None or not b else _in(pct(a, b), lo, hi)
+        txt = (f"전{bu}의 {_fmt(100 + lo)}% 이상" if lo < 0 and hi >= 99999 else f"전{bu}보다 {_rng(lo, hi, '%')} 늘어남")
+        return f"{pre}거래량이 {txt}", f, set(), False
+    if code == "220905":
+        n, lo, hi = int(v[6]), v[7], v[8]
+        def f(c, B, i, n=n):
+            w = B.v[i + 1 - n:i + 1] if i + 1 >= n else []
+            return None if not w or any(x is None for x in w) else _in(sum(w) / n, lo, hi)
+        return f"{pre}{n}{bu} 평균 거래량 {_rng(lo, hi, '주')}", f, set(), False
+    if code == "221508":
+        return ("전일 같은 시각 대비 거래량 증가율 상위 1,000",
+                (lambda c, B, i: None if c.m_rank is None else c.code in c.m_rank), set(), False)
+    if code == "221801":
+        return "오늘 시가 > 어제 고가", (lambda c, B, i: gt(B.o[i], B.h[i - 1])), set(), False
+    if code == "240105":                 # 거래대금(만 원)
+        lo, hi = v[7], v[8]
+        return (f"{pre}거래대금 {_rng(lo / 1e4 if lo >= 1e4 else lo, None if hi >= 1e8 else hi / 1e4, '억 원' if lo >= 1e4 else '만 원')}",
+                (lambda c, B, i: None if B.val[i] is None else _in(B.val[i] / 1e4, lo, hi)), set(), False)
+    if code == "241005":
+        n, lo, hi = int(v[6]), v[7], v[8]
+        def f(c, B, i, n=n):
+            w = B.val[i + 1 - n:i + 1] if i + 1 >= n else []
+            return None if not w or any(x is None for x in w) else _in(sum(w) / n / 1e4, lo, hi)
+        return f"{pre}{n}{bu} 평균 거래대금 {_fmt(lo / 1e4) + '억 원 이상' if lo >= 1e4 else _fmt(lo) + '만 원 이상'}", f, set(), False
+    if code == "274305":
+        lo, hi = v[6], v[7]
+        return f"체결강도 {_rng(lo, hi, '%')}", (lambda c, B, i: _in(c.kval("cttr"), lo, hi)), {"cttr"}, False
+    if code == "282150":
+        x = v[7]
+        return (G + f"오늘 거래량 ≥ 어제 하루 거래량의 {_fmt(x)}%",
+                (lambda c, B, i: None if not c.d.v[-2] or c.d.v[-1] is None else c.d.v[-1] >= c.d.v[-2] * x / 100), set(), True)
+    if code == "286550":
+        x = v[9]
+        def f(c, B, i):
+            m = getattr(B, "m5", None)
+            if m is None or i != B.n - 1 or m.today_from >= len(m.c):
+                return None
+            prev = [b for b in m.prev if b[0] == m.k[-1]]
+            return False if not prev or not prev[-1][5] else m.v[-1] >= prev[-1][5] * x / 100
+        return f"{pre}지금 봉 거래량 ≥ 전 거래일 같은 시각 봉의 {_fmt(x)}%", f, set(), False
+    if code == "286750":
+        x = v[7]
+        return (f"오늘 거래량이 어제 같은 시각의 {_fmt(x)}% 이상",
+                (lambda c, B, i: None if c.same_ratio is None else c.same_ratio * 100 >= x), set(), False)
+    if code == "287850":
+        x = v[7]
+        return (f"오늘 거래량 ≥ 어제 하루 거래량의 {_fmt(x)}%",
+                (lambda c, B, i: None if not c.d.v[-2] or c.d.v[-1] is None else c.d.v[-1] >= c.d.v[-2] * x / 100), set(), False)
+
+    if code.startswith("4001"):          # 재무 (연간 확정 결산, 하루 한 번)
+        k = code[4:]
+        if k == "06":
+            x = v[6]
+            return (f"시가총액 {_fmt(x)}억 원 이상",
+                    (lambda c, B, i: None if not c.q.get("market_cap") else c.q["market_cap"] / 1e8 >= x), set(), False)
+        if k == "05":
+            return (G + f"재무 항목 400105 범위 {_fmt(v[6])} ~ {_fmt(v[8])} (뜻 확인 전 — 사실상 전 종목 통과로 둠)",
+                    (lambda c, B, i: True), set(), True)
+        table = {"08": ("sales", "매출액", "억 원 이상", lambda x, t: x >= t, False),
+                 "10": ("op", "영업이익", "억 원 초과", lambda x, t: x > t, True),
+                 "21": ("roe", "ROE", "% 이상", lambda x, t: x >= t, True),
+                 "25": ("icr", "이자보상배율", "배 이상", lambda x, t: x >= t, False),
+                 "39": ("debt", "부채비율", "% 이하", lambda x, t: x <= t, False),
+                 "62": ("reserve", "유보율", "% 이상", lambda x, t: x >= t, False)}
+        if k == "57":
+            lo, hi = v[6], v[8]
+            def f(c, B, i):
+                if c.fin is None:
+                    return None
+                e = c.fin.get("eps")
+                return False if not e or e <= 0 else _in(c.q["price"] / e, lo, hi)
+            return f"PER {_fmt(lo)} ~ {_fmt(hi)}배 (현재가 ÷ 최근 연간 EPS)", f, {"fin"}, False
+        if k in table:
+            key, nm, unit, rule, guess = table[k]
+            x = v[6]
+            def f(c, B, i, key=key, rule=rule, x=x):
+                if c.fin is None:
+                    return None
+                y = c.fin.get(key)
+                return False if y is None else rule(y, x)
+            return (G if guess else "") + f"{nm} {_fmt(x)}{unit} (최근 연간)", f, {"fin"}, guess
+
+    # 풀지 못한 번호 — 판정하지 않고 통과
+    return (f"⚠해독 못함 — 판정 안 하고 통과 (번호 {code}-{sub}, 값 {' '.join(_fmt(x) for x in v if x)})",
+            (lambda c, B, i: True), set(), True)
+
+
+def _ls_cond(cd):
+    """조건 하나 + 기간(며칠 전 기준·최근 N봉·N번 이상·제외) → (설명, fn(c), 필요한 것, 추정 여부)."""
+    lbl, at, needs, guess = _ls_one(cd)
+    per, s, w, k, neg = cd["period"], cd["shift"], max(1, cd["win"]), max(1, cd["need"]), cd["neg"]
+    k = min(k, w)
+    if cd["code"] in ("303999", "300499"):   # 「~ 제외」가 이미 조건 안에 들어 있음 (원본의 제외 표시를 한 번 더 뒤집지 않는다)
+        neg = False
+    u = _UNIT.get(per, "봉")
+    head = ""
+    if s:
+        head += ("어제 기준 " if s == 1 and per == "일봉" else f"{s}{u} 전 기준 ")
+    if w > 1:
+        head += (f"최근 {w}{u} 안 한 번이라도 " if k == 1 else f"최근 {w}{u} 내내 " if k == w else f"최근 {w}{u} 중 {k}번 이상 ")
+    if neg:
+        lbl = f"{lbl} → 이런 종목은 제외"
+    if lbl.startswith("⚠추정 "):
+        lbl = "⚠추정 " + head + lbl[len("⚠추정 "):]
+    else:
+        lbl = head + lbl
+    bar_free = cd["code"] in ("303499", "300499", "303999", "214205", "219999", "221508", "274305", "286750",
+                              "287850", "282150") or cd["code"].startswith("4001")
+
+    def fn(c):
+        B = _bars(c, per) if not bar_free or per != "일봉" else _bars(c, "일봉")
+        if B is None:
+            return None
+        last = B.n - 1 - s
+        if bar_free:
+            r = at(c, B, last)
+        else:
+            xs = []
+            for i in range(last - w + 1, last + 1):
+                if i < 0:
+                    xs.append(False)
+                    continue
+                try:
+                    xs.append(at(c, B, i))
+                except (TypeError, ZeroDivisionError, IndexError):
+                    xs.append(None)
+            t, unk = count_true(xs)
+            r = True if t >= k else (None if t + unk >= k else False)
+        if neg and r is not None:
+            r = not r
+        return r
+    return lbl, fn, needs, guess
+
+
+_LS_KIND = {"단타": "단타", "단스": "단스", "스윙": "스윙", "스중": "스중", "멀티": "멀티"}
+_LS_TAG = {"단타": "단타 (LS)", "단스": "단타·스윙 (LS)", "스윙": "스윙 (LS)", "스중": "스윙·중장기 (LS)", "멀티": "멀티 (LS)"}
+
+
+def _ls_presets() -> tuple[list, list]:
+    """data/ls_conditions.json → (돌릴 프리셋, 꺼 둔 검색식 [(이름, 이유)])."""
+    try:
+        with open(LS_FILE, encoding="utf-8") as f:
+            files = json.load(f)
+    except (OSError, ValueError) as e:
+        log.warning(f"LS 검색식 파일 없음: {e}")
+        return [], []
+    out, off = [], []
+    for fdef in files:
+        name = fdef["name"]
+        if name in LS_SAME:
+            continue
+        if name in LS_OFF:
+            off.append((name, LS_OFF[name]))
+            continue
+        m = re.match(r"(단타|단스|스윙|스중|멀티)\s*[_\- ]\s*(.+)", name)
+        kind, alias = (m.group(1), m.group(2).strip()) if m else ("멀티", name)
+        C, needs, guess, unknown, intraday = {}, set(), [], [], False
+        for cd in fdef["conds"]:
+            lbl, fn, nd, g = _ls_cond(cd)
+            C[cd["key"]] = (lbl, fn)
+            needs |= nd
+            intraday |= cd["period"] != "일봉"
+            if "해독 못함" in lbl:
+                unknown.append(cd["key"])
+            elif g:
+                guess.append(cd["key"])
+        expr = fdef["expr"].replace("&", " and ").replace("|", " or ")
+        expr = re.sub(r"\s+", " ", expr.replace("(", "( ").replace(")", " )")).replace("( ", "(").replace(" )", ")")
+        notes = ["LS증권 검색식 파일(.ACF)을 그대로 풀어 계산 — 조건 번호의 뜻은 같은 검색식(키움식)과 맞대어 확인"]
+        if guess:
+            notes.append(f"⚠ 뜻을 추정한 조건: {', '.join(guess)} — LS 화면과 대조 전")
+        if unknown:
+            notes.append(f"⚠ 풀지 못한 조건: {', '.join(unknown)} — 판정하지 않고 통과시킴(잡히는 종목이 더 많을 수 있음)")
+        slow = kind in ("스윙", "스중", "멀티") and not intraday
+        pid = "ls_" + hashlib.md5(name.encode()).hexdigest()[:8]     # 파일 이름이 같으면 늘 같은 id
+        out.append({"id": pid, "name": name, "alias": alias, "kind": _LS_KIND[kind], "tag": _LS_TAG[kind],
+                    "title": f"LS증권 검색식 「{name}」 그대로 (조건 {len(C)}개)",
+                    "expr": expr, "conds": C, "kis": tuple(sorted(needs & {"status", "cttr", "book"})),
+                    "fin": "fin" in needs, "cap": 60, "kis_cap": 15, "deep": any(cd["period"] == "5분봉" for cd in fdef["conds"]),
+                    "mrank": any(cd["code"] == "221508" for cd in fdef["conds"]), "ls": True, "slow": slow,
+                    "window": "09:00~15:30 정규장 (" + ("30분마다 — 일봉 검색식" if slow else "2분마다") + ")",
+                    "notes": notes, "guess": guess, "unknown": unknown})
+    return out, off
+
+
+def _pre_blue():
+    """시가급등예상(우량주) — 시가급등예상 + 시가총액·재무 (LS 검색식 그대로)."""
+    p = _pre()
+    C = dict(p["conds"])
+
+    def fin(key, rule):
+        def f(c):
+            if c.fin is None:
+                return None
+            y = c.fin.get(key)
+            return False if y is None else rule(y)
+        return f
+    C["H"] = ("⚠추정 영업이익 0억 원 초과 (최근 연간, 흑자)", fin("op", lambda y: y > 0))
+    C["I"] = ("⚠추정 ROE 5% 이상 (최근 연간)", fin("roe", lambda y: y >= 5))
+    C["J"] = ("시가총액 1조 원 이상", lambda c: None if not c.pre.get("mcap") else c.pre["mcap"] >= 1e12)
+    return {**p, "id": "pre_blue", "name": "시가급등예상(우량주)", "alias": "시가급등예상(우량주)",
+            "title": "시가급등예상 조건에 시가총액 1조 원 이상·흑자·ROE 5% 이상 우량주만",
+            "expr": p["expr"] + " and H and I and J", "conds": C, "fin": True,
+            "notes": ["⚠ 뜻을 추정한 조건: H, I — LS 화면과 대조 전"]}
+
+
 PRESETS = [_pre(), _gapup(), _ddeok(), _ddeok(2.0, "ddeok2", "떡상이 마이너스", "시가급등 2%"), _odol(), _odol2(), _dayup(),
-           _force5(), _ymgp(), _ymgp224(), _sjfilter(), _pkj()]
-_INTRADAY = [p for p in PRESETS if p["id"] not in ("pre", "gapup")]
+           _force5(), _ymgp(), _ymgp224(), _sjfilter(), _pkj(), _pre_blue()]
+_LS, LS_OFF_LIST = _ls_presets()
+PRESETS += _LS
+_PRE_IDS = ("pre", "pre_blue")
+_INTRADAY = [p for p in PRESETS if p["id"] not in _PRE_IDS + ("gapup",)]
 for _p in PRESETS:
     _p["node"] = compile_expr(_p["expr"])
 
 
 def presets_public() -> list[dict]:
     return [{"id": p["id"], "name": p["name"], "alias": p["alias"], "kind": p["kind"], "tag": p["tag"],
-             "title": p["title"], "expr": p["expr"], "window": p.get("window", "08:03~08:48 넥스트 프리마켓 · 09:00~15:30 정규장 (5분마다)"), "conds": [{"key": k, "label": v[0]} for k, v in p["conds"].items()]}
+             "title": p["title"], "expr": p["expr"], "window": p.get("window", "08:03~08:48 넥스트 프리마켓 · 09:00~15:30 정규장 (5분마다)"),
+             "conds": [{"key": k, "label": v[0]} for k, v in p["conds"].items()],
+             "ls": bool(p.get("ls")), "notes": p.get("notes", []) if p.get("ls") else []}
             for p in PRESETS]
 
 
@@ -894,7 +1532,8 @@ def _load_one(code: str, ticker: str, today: str):
     tail = bars[n - w:]
     rec = {"n": n, "t": [b["time"] for b in tail], "o": [b["open"] for b in tail], "h": [b["high"] for b in tail],
            "l": [b["low"] for b in tail], "c": [b["close"] for b in tail], "v": [int(b.get("volume") or 0) for b in tail],
-           "seed": seed}
+           "seed": seed,
+           "cx": closes[max(0, n - w - CX_N):n - w]}   # 12-15 LS 검색식의 224·448일 단순이평용 앞쪽 종가
     try:
         allrows = _minutes(code, tail[-1]["time"], 660)
         rows = [r for r in allrows if r[0] <= 390]          # KRX 정규장
@@ -1142,7 +1781,7 @@ def _fin(code: str) -> dict:
     hit = _fin_cache.get(code)
     if hit and hit[0] == today:
         return hit[1]
-    out = {"sales": None, "debt": None, "reserve": None, "eps": None, "icr": None, "year": None}
+    out = {"sales": None, "debt": None, "reserve": None, "eps": None, "icr": None, "op": None, "roe": None, "year": None}
     try:
         r = requests.get(f"https://m.stock.naver.com/api/stock/{code}/finance/annual",
                          headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
@@ -1153,7 +1792,8 @@ def _fin(code: str) -> dict:
             out["year"] = y[:4]
             for row in fi.get("rowList") or []:
                 v = df._safe(str(((row.get("columns") or {}).get(y) or {}).get("value") or "").replace(",", ""))
-                k = {"매출액": "sales", "부채비율": "debt", "유보율": "reserve", "EPS": "eps"}.get(row.get("title"))
+                k = {"매출액": "sales", "부채비율": "debt", "유보율": "reserve", "EPS": "eps",
+                     "영업이익": "op", "ROE": "roe"}.get(row.get("title"))
                 if k:
                     out[k] = v
     except Exception as e:
@@ -1264,10 +1904,15 @@ def _scan(quotes, names, nx: bool = False):
                 out[k] = None
         return out
 
+    # 이번에 돌릴 프리셋 — LS 일봉 검색식(slow)은 30분마다(:01·:31)·아직 결과가 없을 때만, 넥스트 프리마켓엔 LS 검색식 빼고 (12-15)
+    slow_due = now.minute % 30 in (0, 1, 2) or now_hm >= 15 * 60 + 19
+    active = [p for p in _INTRADAY
+              if not (nx and p.get("ls")) and (not p.get("slow") or slow_due or p["id"] not in RESULTS)]
+
     # 1차 — 시세·일봉만
     stage1 = {}
-    for p in _INTRADAY:
-        keep = [c for c in codes if eval_node(p["node"], vals(p, ctxs[c])) is not False]
+    for p in active:
+        keep = [c for c in codes if eval_lazy(p["node"], p["conds"], ctxs[c]) is not False]
         if nx:   # 거래대금을 아직 모름 → 오른 순서
             keep.sort(key=lambda c: -(quotes[c].get("change_pct") or 0))
         else:
@@ -1279,7 +1924,7 @@ def _scan(quotes, names, nx: bool = False):
     if nx and len(need) > NX_CAP:
         need = sorted(need, key=lambda c: -(quotes[c].get("change_pct") or 0))[:NX_CAP]
     need_set = set(need)
-    deep = sorted({c for p in _INTRADAY if p.get("deep") for c in stage1[p["id"]][1] if c in need_set})
+    deep = sorted({c for p in active if p.get("deep") for c in stage1[p["id"]][1] if c in need_set})
     with ThreadPoolExecutor(max_workers=1 if nx else 6) as ex:   # KIS는 어차피 한 줄로 (초당 한도)
         mins = dict(zip(need, ex.map((lambda c: _nx_minutes(c, today, now)) if nx else (lambda c: _today_minutes(c, today)), need)))
     with ThreadPoolExecutor(max_workers=6) as ex:
@@ -1305,12 +1950,13 @@ def _scan(quotes, names, nx: bool = False):
             ctx.same_ratio = sum(r[5] for r in rows) / pc[idx] if pc[idx] else None
 
     per = []    # 신호 분석 원자료 (12-06)
-    for p in _INTRADAY:
+    for p in active:
         n1, keep = stage1[p["id"]]
-        stage2 = [c for c in keep if mins.get(c) and eval_node(p["node"], vals(p, ctxs[c])) is not False]
+        stage2 = [c for c in keep if mins.get(c) and eval_lazy(p["node"], p["conds"], ctxs[c]) is not False]
         # 3차 — KIS
         final, checked = [], 0
-        for code in stage2[:KIS_CAP]:
+        cap = p.get("kis_cap", KIS_CAP)
+        for code in stage2[:cap]:
             ctx = ctxs[code]
             _kis_fill(ctx, p["kis"], "NX" if nx else "J")
             if p.get("fin") and ctx.fin is None:
@@ -1322,14 +1968,14 @@ def _scan(quotes, names, nx: bool = False):
         hits = _record(p["id"], today, now, final, ctxs)
         if not nx:
             fc = {c for c, _v in final}
-            near = [(c, vals(p, ctxs[c])) for c in keep if mins.get(c) and c not in fc][:NEAR_CAP]
+            near = [] if p.get("ls") else [(c, vals(p, ctxs[c])) for c in keep if mins.get(c) and c not in fc][:NEAR_CAP]
             per.append((p, {"universe": len(codes), "stage1": n1, "stage2": len(stage2), "checked": checked,
                             "final": len(final)}, final, near))
         notes = []
         if m_rank is None and p.get("mrank"):
             notes.append("전일 같은 시각 거래량 기록이 없어 M(증가율 상위 1,000)은 '모름'으로 판정")
-        if len(stage2) > KIS_CAP:
-            notes.append(f"마지막 후보 {len(stage2)}개 중 거래대금 상위 {KIS_CAP}개만 KIS로 확인")
+        if len(stage2) > cap:
+            notes.append(f"마지막 후보 {len(stage2)}개 중 거래대금 상위 {cap}개만 KIS로 확인")
         if not kis.enabled():
             notes.append("KIS 키가 없어 체결강도·종목 상태 조건을 판정할 수 없음")
         if nx:
@@ -1347,7 +1993,7 @@ def _scan(quotes, names, nx: bool = False):
         except Exception as e:      # 기록 실패가 검색을 막지 않게
             log.warning(f"조건검색 분석 기록 실패: {e}")
     SCAN["note"] = None
-    log.info(("조건검색(넥스트 프리) " if nx else "조건검색 ") + " · ".join(f"{p['alias']} {RESULTS[p['id']]['funnel']['final']}" for p in _INTRADAY)
+    log.info(("조건검색(넥스트 프리) " if nx else "조건검색 ") + " · ".join(f"{p['alias']} {RESULTS[p['id']]['funnel']['final']}" for p in active)
              + f" (보통주 {len(codes)})")
 
 
@@ -1361,8 +2007,7 @@ def scan_pre(quotes: dict, names: dict[str, str]) -> None:
 
 
 def _scan_pre(quotes: dict, names: dict[str, str]) -> None:
-    """시가급등예상 — 08:30~09:00 동시호가 예상체결 (KIS 예상체결 상승률 상위 30 × 코스피·코스닥)."""
-    p = next(x for x in PRESETS if x["id"] == "pre")
+    """시가급등예상·시가급등예상(우량주) — 08:30~09:00 동시호가 예상체결 (KIS 예상체결 상승률 상위 30 × 코스피·코스닥)."""
     now = now_kst()
     today = now.strftime("%Y-%m-%d")
     rows = kis.expected_rank("0001", 50_000) + kis.expected_rank("1001", 50_000)
@@ -1376,34 +2021,37 @@ def _scan_pre(quotes: dict, names: dict[str, str]) -> None:
         seen.add(code)
         c = Ctx(code, name, {"price": r["price"], "change_pct": r["rate"], "value": r["price"] * r["vol"]}, None,
                 now.hour * 60 + now.minute)
-        c.pre = r
+        c.pre = {**r, "mcap": q.get("market_cap")}
         cands.append(c)
-
-    def vals(c):
-        out = {}
-        for k, (_lbl, fn) in p["conds"].items():
-            try:
-                out[k] = fn(c)
-            except (TypeError, ZeroDivisionError, KeyError):
-                out[k] = None
-        return out
-    stage = [c for c in cands if eval_node(p["node"], vals(c)) is not False]
-    final = []
-    for c in stage[:KIS_CAP]:
-        _kis_fill(c, p["kis"])
-        v = vals(c)
-        if eval_node(p["node"], v) is True:
-            final.append((c.code, v))
     ctxs = {c.code: c for c in cands}
-    hits = _record("pre", today, now, final, ctxs)
-    for h in hits:
-        h["vol"] = ctxs[h["code"]].pre["vol"]
-    RESULTS["pre"] = {"ts": time.time(), "hm": now.strftime("%H:%M"),
-                      "funnel": {"universe": len(rows), "stage1": len(cands), "stage2": len(stage),
-                                 "checked": min(len(stage), KIS_CAP), "final": len(final)},
-                      "hits": hits,
-                      "notes": ["KIS 예상체결 상승률 순위(코스피·코스닥 각 30종목, 예상 거래량 5만 주 이상) 안에서 판정"]}
-    log.info(f"조건검색 시가급등예상 {len(final)} (순위 {len(rows)})")
+    for p in (x for x in PRESETS if x["id"] in _PRE_IDS):
+        def vals(c, p=p):
+            out = {}
+            for k, (_lbl, fn) in p["conds"].items():
+                try:
+                    out[k] = fn(c)
+                except (TypeError, ZeroDivisionError, KeyError):
+                    out[k] = None
+            return out
+        stage = [c for c in cands if eval_node(p["node"], vals(c)) is not False]
+        final = []
+        for c in stage[:KIS_CAP]:
+            _kis_fill(c, p["kis"])
+            if p.get("fin") and c.fin is None:
+                c.fin = _fin(c.code)
+            v = vals(c)
+            if eval_node(p["node"], v) is True:
+                final.append((c.code, v))
+        hits = _record(p["id"], today, now, final, ctxs)
+        for h in hits:
+            h["vol"] = ctxs[h["code"]].pre["vol"]
+        RESULTS[p["id"]] = {"ts": time.time(), "hm": now.strftime("%H:%M"),
+                            "funnel": {"universe": len(rows), "stage1": len(cands), "stage2": len(stage),
+                                       "checked": min(len(stage), KIS_CAP), "final": len(final)},
+                            "hits": hits,
+                            "notes": ["KIS 예상체결 상승률 순위(코스피·코스닥 각 30종목, 예상 거래량 5만 주 이상) 안에서 판정"]
+                            + p.get("notes", [])}
+        log.info(f"조건검색 {p['alias']} {len(final)} (순위 {len(rows)})")
 
 
 _first_cache: dict = {}     # {(오늘, code): (시초가, "HH:MM") | None}
@@ -1803,7 +2451,7 @@ def last_day_hits() -> dict:
 
 
 def state() -> dict:
-    return {"presets": presets_public(), "results": RESULTS, "scan": SCAN, "load": LOAD,
+    return {"presets": presets_public(), "results": RESULTS, "scan": SCAN, "load": LOAD, "ls_off": LS_OFF_LIST,
             "loaded": loaded_today(), "prev_day": DAILY.get("prev_day"),
             "last_day": None if RESULTS else last_day_hits()}
 

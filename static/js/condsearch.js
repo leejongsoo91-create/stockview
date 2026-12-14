@@ -60,14 +60,21 @@ function _csStatusText(s) {
 function _csRender() {
   const s = _csState;
   document.getElementById('cs-status').textContent = _csStatusText(s);
-  const chips = s.presets.map(p => {
+  const chip = p => {
     const r = s.results[p.id];
     const n = r ? r.hits.length : (s.last_day && s.last_day[p.id] ? s.last_day[p.id].hits.length : null);
-    return `<button type="button" class="cs-chip${p.id === _csSel ? ' on' : ''}" onclick="_csSelect('${p.id}')" title="${n ? '지금 ' + n + '종목' : '지금 잡힌 종목 없음'}">
-      <span class="cs-kind cs-kind-${p.kind === '스윙' ? 'swing' : 'day'}">${p.kind}</span>
+    return `<button type="button" class="cs-chip${p.id === _csSel ? ' on' : ''}${p.ls ? ' cs-chip-ls' : ''}" onclick="_csSelect('${p.id}')" title="${n ? '지금 ' + n + '종목' : '지금 잡힌 종목 없음'}${p.ls ? ' · LS증권 검색식' : ''}">
       <b>${_csEsc(p.alias)}</b>${n ? `<span class="cs-n">${n}</span>` : ''}</button>`;   // 12-06 0이면 숨김(결과 없는 날 0이 줄줄이)
-  }).join('');
-  document.getElementById('cs-presets').innerHTML = chips;
+  };
+  // 12-15 LS 검색식 38개가 늘어 종류별 줄로 묶음 (단타 → 단스 → 스윙 → 스중 → 멀티)
+  const kinds = ['단타', '단스', '스윙', '스중', '멀티'];
+  const swing = k => ['스윙', '스중', '멀티'].includes(k);
+  document.getElementById('cs-presets').innerHTML = kinds.map(k => {
+    const ps = s.presets.filter(p => p.kind === k);
+    if (!ps.length) return '';
+    return `<div class="cs-group"><span class="cs-kind cs-kind-${swing(k) ? 'swing' : 'day'}">${k}</span>${ps.map(chip).join('')}</div>`;
+  }).join('') + (s.ls_off && s.ls_off.length
+    ? `<div class="cs-group cs-off">꺼 둔 LS 검색식: ${s.ls_off.map(o => `<span title="${_csEsc(o[1])}">${_csEsc(o[0])}</span>`).join(' · ')} <small>(30·60분봉 224선 — 무료 분봉이 1주 치뿐)</small></div>` : '');
   _csBadge(s);
 
   const p = s.presets.find(x => x.id === _csSel);
@@ -75,13 +82,14 @@ function _csRender() {
   let html = `<section class="cs-card">
     <div class="cs-desc"><span class="cs-tag">${_csEsc(p.tag)}</span> <b>${_csEsc(p.title)}</b></div>
     <div class="cs-meta">${_csEsc(p.name)} · ${_csEsc(p.window)}</div>`;
+  if (!r && p.notes && p.notes.length) p.notes.forEach(n => { html += `<div class="cs-note">ⓘ ${_csEsc(n)}</div>`; });
   if (r) {
     const f = r.funnel;
     html += `<div class="cs-funnel">${p.id === 'pre' ? '예상체결 순위' : '보통주'} ${f.universe.toLocaleString()} → 1차 ${f.stage1.toLocaleString()} → 2차 ${f.stage2.toLocaleString()} → <b>잡힘 ${f.final}</b> <span class="cs-muted">(${r.hm} 기준)</span></div>`;
     (r.notes || []).forEach(n => { html += `<div class="cs-note">ⓘ ${_csEsc(n)}</div>`; });
   }
   html += `<details class="cs-conds"><summary>조건식 보기</summary><code class="cs-expr">${_csEsc(p.expr)}</code><ol class="cs-cond-list">${
-    p.conds.map(c => `<li><b>${c.key}</b> ${_csEsc(c.label)}</li>`).join('')}</ol></details></section>`;
+    p.conds.map(c => `<li${/^⚠/.test(c.label) ? ' class="cs-guess"' : ''}><b>${c.key}</b> ${_csEsc(c.label)}</li>`).join('')}</ol></details></section>`;
 
   html += '<section class="cs-card">';
   if (r) {

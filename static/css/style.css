@@ -1457,7 +1457,12 @@ main { padding: 0 20px 20px calc(20px + var(--side-w)); max-width: calc(1840px +
   body.cs-dock .home-right-grid { grid-template-columns: 1fr; }
   .nav-btn.dock-on { color: var(--accent); background: var(--bg-input); }
 }
-.cs-presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.cs-presets { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.cs-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }   /* 12-15 종류별 줄 */
+.cs-group > .cs-kind { min-width: 34px; text-align: center; }
+.cs-chip-ls { border-style: dashed; }   /* LS증권 검색식을 그대로 푼 프리셋 */
+.cs-off { font-size: 12px; color: var(--muted); }
+.cs-guess { color: var(--muted); }
 .cs-chip { display: inline-flex; align-items: center; gap: 6px; padding: 7px 11px; border-radius: 999px; cursor: pointer;
   border: 1px solid var(--border); background: var(--bg-card); color: var(--text); font-size: 13px; }
 .cs-chip.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
