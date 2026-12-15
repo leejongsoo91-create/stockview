@@ -1,13 +1,21 @@
 #!/usr/bin/env python3
-"""scripts/paper_bot.py — 모의투자 실무 테스트 봇 (한 계좌 + 3전략 통합 + 전략 꼬리표)
+"""scripts/paper_bot_next.py — 모의투자 실무 테스트 봇 (한 계좌 1억 + 6전략 통합 + 전략 꼬리표)
 
-- 한 프로세스가 3개 전략(cond_next_open, gap_pullback, close_to_open)을 함께 돌린다.
-- 계좌 하나(1,000만 원)를 전략당 1/3 예산으로 나누어 logs/paperlab/state.json으로 관리한다.
+- 한 프로세스가 6개 전략을 함께 돌린다:
+  ① cond_next_open (단타·단스 조건검색 → 다음 날 시가 동시호가, 1,000만)
+  ② gap_pullback   (09:00~09:30 갭상승 눌림 매수, +4% 익절 / -2% 손절 / 15:10~15:15 정리, 1,000만)
+  ③ close_to_open  (15:20 종가 매수 → 다음 날 넥스트 -2% 손절 / 시가 매도, 1,000만)
+  ④ leader_open    (전날 주도주 선별 → 다음 날 시가 매수, +4% 익절 / -2% 손절 / 15:10~15:15 정리, 1,000만)
+  ⑤ flow_evening   (18:00~19:00 수급 상위 → 19:00~20:00 애프터 지정가 → 다음 날 넥스트 +3%/-1.5% / 시가 매도, 1,000만)
+  ⑥ swing_accum    (전날 스윙·스중·멀티 + 최근 10일 기관+외국인 순매수 > 0 → 3분할 매집, 5,000만)
+- 계좌 하나(1억 원)를 전략별 고정 배정 금액(단타 ①~⑤ 각 1,000만, ⑥ 5,000만)으로 나누어 관리한다.
 - 같은 종목을 두 전략이 동시에 보유·미체결하지 않게 막고, 매도는 그 전략이 산 수량만 낸다.
 - 모든 주문은 order_id → strategy 꼬리표를 state.json·JSONL에 저장한다(서버 API·DB 무변경).
-- KIS 부담 줄이기: 후보 선별은 /api/kr-stocks(네이버 캐시)로만 하고,
-  /api/paper/quote/<code>는 실제 주문 직전 종목에만 호출하며 동시 2종목 이하로 제한한다.
-- 하루 주문 상한 30건(3전략 합), 연속 오류 5회 시 그날 중단.
+- 못 산 신호(돈·종목 수·주문 상한)를 event="missed"로 하루 종목당 1회 기록한다.
+- KIS 부담 줄이기: 후보 선별은 /api/kr-stocks(네이버 캐시) 등으로 하고,
+  /api/paper/quote/<code>는 실제 주문 직전 종목에만 호출하며 동시 2종목 이하(120초 창)·같은 종목 10초 간격을 지킨다.
+- 하루 주문 상한: 단타 ①~⑤ 합 30건 + ⑥ 별도 10건, 연속 오류 5회 시 그날 중단.
+- 실행 시간: 평일 08:00~20:05.
 - app.py·paper.py·kis.py를 import하지 않고 기존 HTTP API만 사용한다.
 """
 from __future__ import annotations
@@ -15,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import signal
 import sqlite3
 import time
@@ -23,15 +32,18 @@ from urllib.parse import urlparse
 
 import requests
 
-# ── 전략·안전 설정 묶음 (숫자는 여기서 한 번에 조정) ────────────────────────────
+# ── 전략·안전 설정 묶음 (docs/paper-bot-rules.md 기준) ─────────────────────────
 CONFIG: dict = {
-    "start_cash": 30_000_000,         # 새 회차 시작 자금 (3,000만 원 — 12-14 사용자: 1,000만 원이면 종목당 약 67만 원이라 SK하이닉스 등 대형주 1주도 못 삼)
-    "budget_fraction": 1.0 / 3.0,     # 전략당 배정 비중 (계좌의 1/3)
-    "max_daily_orders": 30,           # 하루 최대 주문 건수 (3전략 합산)
+    "start_cash": 100_000_000,        # 새 회차 시작 자금 (1억 원 — 6전략 1억으로 변경)
+    "reset_reason": "6전략 1억으로 변경",
+    "max_daily_orders": 30,           # 하루 최대 주문 건수 (단타 ①~⑤ 합산)
+    "max_daily_orders_swing": 10,     # 하루 최대 주문 건수 (⑥ 스윙 별도)
     "max_consecutive_errors": 5,      # 연속 오류 5회 시 그날 멈춤
     "max_concurrent_quotes": 2,       # 동시 /api/paper/quote 종목 상한 (2개 이하)
     "quote_focus_window_sec": 120.0,  # 서버 _pp_focus 유지 시간(2분)에 맞춘 동시 quote 창(초)
     "quote_min_interval_sec": 10.0,   # 같은 종목 /api/paper/quote 최소 호출 간격(초)
+    "active_start": "08:00",          # 평일 봇 활성 시작 시각
+    "active_end": "20:05",            # 평일 봇 활성 종료 시각
     "loop_interval_sec": 15.0,        # 장중 기본 반복 주기(초)
     "idle_interval_sec": 60.0,        # 장 밖 대기 주기(초)
     "http_timeout_sec": 10.0,         # 서버 API 타임아웃(초)
@@ -39,8 +51,10 @@ CONFIG: dict = {
     "fee_rate": 0.00015,              # 수수료율 0.015% (수량 추정용)
 
     "cond_next_open": {
+        "allocated_cash": 10_000_000, # 전략 배정 금액 (1,000만 원)
         "max_positions": 5,           # 전략 내 최대 보유 종목 수
-        "slot_fraction": 0.20,        # 전략 예산(1/3) 중 종목당 비중 (1/5)
+        "slot_fraction": 0.20,        # 전략 예산 중 종목당 비중 (1/5)
+        "allowed_kinds": ("단타", "단스"),
         "entry_start": "08:40",       # 시가 동시호가 매수 시작
         "entry_end": "08:59",         # 시가 동시호가 매수 마감
         "take_profit_pct": 5.0,       # 익절 지정가 (+5%)
@@ -53,13 +67,15 @@ CONFIG: dict = {
     },
 
     "gap_pullback": {
+        "allocated_cash": 10_000_000, # 전략 배정 금액 (1,000만 원)
         "max_positions": 5,           # 전략 내 최대 보유 종목 수
-        "slot_fraction": 0.20,        # 전략 예산(1/3) 중 종목당 비중 (1/5)
+        "slot_fraction": 0.20,        # 전략 예산 중 종목당 비중 (1/5)
         "entry_start": "09:00",       # 갭상승 눌림 매수 시작
         "entry_end": "09:30",         # 갭상승 눌림 매수 마감(이후 미체결 매수 취소)
         "gap_min_pct": 2.0,           # 시가 갭상승 하한 (+2%)
         "gap_max_pct": 15.0,          # 시가 갭상승 상한 (+15%)
         "pullback_pct": -2.0,         # 시가 대비 눌림 지정가 매수 (-2%)
+        "take_profit_pct": 4.0,       # 익절 지정가 (+4%, 12-15 추가)
         "stop_loss_pct": -2.0,        # 매수 평단 대비 손절 (-2%)
         "flatten_start": "15:10",     # 당일 15:15 전 정리 시작 시각
         "flatten_deadline": "15:15",  # 당일 정리 목표 마감 시각
@@ -71,8 +87,12 @@ CONFIG: dict = {
     },
 
     "close_to_open": {
+        "allocated_cash": 10_000_000, # 전략 배정 금액 (1,000만 원)
         "max_positions": 5,           # 전략 내 최대 보유 종목 수
-        "slot_fraction": 0.20,        # 전략 예산(1/3) 중 종목당 비중 (1/5)
+        "slot_fraction": 0.20,        # 전략 예산 중 종목당 비중 (1/5)
+        "nxt_pre_start": "08:00",     # 다음 날 넥스트 프리마켓 손절 감시 시작
+        "nxt_pre_end": "08:50",       # 다음 날 넥스트 프리마켓 종료(미만)
+        "nxt_stop_loss_pct": -2.0,    # 넥스트 프리마켓 손절 (-2%, 12-15 추가)
         "scan_start": "15:15",        # 강한 종목 선별 시작 (/api/kr-stocks 전용)
         "scan_end": "15:19",          # 강한 종목 선별 마감
         "buy_start": "15:20",         # 종가 동시호가 매수 시작
@@ -85,13 +105,86 @@ CONFIG: dict = {
         "candidate_cap": 15,          # 거래대금 상위 후보 상한
         "min_price": 1000,            # 최소 주가 필터(원)
     },
+
+    "leader_open": {
+        "allocated_cash": 10_000_000, # 전략 배정 금액 (1,000만 원)
+        "max_positions": 5,           # 전략 내 최대 보유 종목 수
+        "slot_fraction": 0.20,        # 전략 예산 중 종목당 비중 (1/5)
+        "scan_start": "15:31",        # 전날 주도주 후보 저장 시작
+        "scan_end": "20:00",          # 전날 주도주 후보 저장 마감
+        "top_value_rank": 30,         # 거래대금 상위 30개 중 필터
+        "chg_min_pct": 5.0,           # 등락률 +5% 이상
+        "chg_max_pct": 29.0,          # 등락률 +29% 이상(상한가 근처) 제외
+        "min_price": 1000,            # 최소 주가 필터(원)
+        "entry_start": "08:40",       # 다음 거래일 시가 동시호가 매수 시작
+        "entry_end": "08:59",         # 다음 거래일 시가 동시호가 매수 마감
+        "take_profit_pct": 4.0,       # 익절 지정가 (+4%)
+        "stop_loss_pct": -2.0,        # 손절 시장가 (-2%)
+        "flatten_start": "15:10",     # 당일 15:15 전 정리 시작 시각
+        "flatten_deadline": "15:15",  # 당일 정리 목표 마감 시각
+    },
+
+    "flow_evening": {
+        "allocated_cash": 10_000_000, # 전략 배정 금액 (1,000만 원)
+        "max_positions": 5,           # 전략 내 최대 보유 종목 수
+        "slot_fraction": 0.20,        # 전략 예산 중 종목당 비중 (1/5)
+        "scan_start": "18:00",        # 저녁 수급 후보 선정 시작
+        "scan_end": "19:00",          # 저녁 수급 후보 선정 마감
+        "top_value_pool": 40,         # /api/kr-stocks 거래대금 상위 40개로 좁힌 뒤 수급 조회
+        "candidate_cap": 15,          # 선정 후보 저장 상한
+        "min_price": 1000,            # 최소 주가 필터(원)
+        "buy_start": "19:00",         # 애프터마켓 지정가 매수 시작
+        "buy_end": "19:59",           # 애프터마켓 지정가 매수 마감
+        "reprice_hm": "19:55",        # 미체결 매수 1회 가격 정정 시각
+        "nxt_pre_start": "08:00",     # 다음 날 넥스트 프리마켓 감시 시작
+        "nxt_pre_end": "08:50",       # 다음 날 넥스트 프리마켓 종료(미만)
+        "nxt_take_profit_pct": 3.0,   # 넥스트 프리마켓 익절 지정가 (+3%)
+        "nxt_stop_loss_pct": -1.5,    # 넥스트 프리마켓 손절 시장가 (-1.5%)
+        "sell_start": "08:40",        # 다음 날 시가 동시호가 매도 시작
+        "sell_end": "08:59",          # 다음 날 시가 동시호가 매도 마감
+        "fallback_sell_end": "09:10", # 08:59까지 미매도 시 정규장 초반 시장가 정리
+    },
+
+    "swing_accum": {
+        "allocated_cash": 50_000_000, # 전략 배정 금액 (5,000만 원)
+        "max_positions": 10,          # 전략 내 최대 보유 종목 수
+        "max_stock_budget": 5_000_000,# 종목당 최대 투입 금액 (500만 원)
+        "tranches": 3,                # 3번 나눠 매집
+        "allowed_kinds": ("스윙", "스중", "멀티"),
+        "investor_days": 10,          # 최근 10거래일 기관+외국인 순매수 합계 > 0
+        "entry_start": "08:40",       # 다음 날 시가 동시호가 매수/매도 시작
+        "entry_end": "08:59",         # 다음 날 시가 동시호가 매수/매도 마감
+        "ma_scan_start": "15:31",     # 장 마감 뒤 일봉 20·60일선 계산 시작
+        "ma_scan_end": "20:00",       # 장 마감 뒤 일봉 20·60일선 계산 마감
+        "ma_short": 20,               # 20일선
+        "ma_long": 60,                # 60일선
+        "add_ma20_min_pct": 100.0,    # 2·3차 추가 매수: 종가가 20일선의 100~102%
+        "add_ma20_max_pct": 102.0,
+        "add_profit_min_pct": 5.0,    # 2·3차 추가 매수: 또는 평균 매수가 +5% 초과
+        "take_profit_pct": 20.0,      # 익절 +20% 절반 매도
+        "stop_loss_pct": -10.0,       # 손절 -10% 장중 시장가 전량
+        "max_hold_trading_days": 60,  # 최대 보유 기한 60거래일
+        "history_days": 10,           # 전날 조건검색 이력 조회 일수
+        "min_price": 1000,            # 최소 주가 필터(원)
+    },
 }
 
-STRATEGIES = ("cond_next_open", "gap_pullback", "close_to_open")
+STRATEGIES = (
+    "cond_next_open",
+    "gap_pullback",
+    "close_to_open",
+    "leader_open",
+    "flow_evening",
+    "swing_accum",
+)
+SWING_STRATEGIES = ("swing_accum",)
+SHORT_TERM_STRATEGIES = tuple(s for s in STRATEGIES if s not in SWING_STRATEGIES)
+
 KST = timezone(timedelta(hours=9))
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOCAL_COND_DB = os.path.join(ROOT_DIR, "data", "cond_hits.sqlite")
 PAPER_HEADERS = {"X-StockView": "paper", "Content-Type": "application/json"}
+_PREF_RE = re.compile(r"우[A-Z]?$|우\(전환\)$")
 
 _STOP = False
 
@@ -101,7 +194,7 @@ def _on_signal(signum, _frame):
     _STOP = True
 
 
-# ── 호가·시간 유틸 ────────────────────────────────────────────────────────────
+# ── 호가·시간·종목 유틸 ───────────────────────────────────────────────────────
 def tick_size(price: float) -> int:
     """국내 주식 호가 단위 (2023-01 개편 기준)."""
     for lim, t in ((2000, 1), (5000, 5), (20000, 10), (50000, 50), (200000, 100), (500000, 500)):
@@ -168,6 +261,36 @@ def count_trading_days(entry_day: str, today: str) -> int:
     return days
 
 
+def is_common_stock(row: dict) -> bool:
+    """보통주 판별: kind == 'stock'(ETF·ETN 제외) + 우선주(코드 끝자리 0 아님 또는 이름 끝 '우') 제외."""
+    if (row.get("kind") or "") != "stock":
+        return False
+    code = str(row.get("code") or "").strip()
+    name = str(row.get("name") or "").strip()
+    return len(code) == 6 and code.isdigit() and code[-1] == "0" and not _PREF_RE.search(name)
+
+
+def ticker_for_code(code: str, kr_by_code: dict[str, dict]) -> str:
+    """6자리 종목코드 → /api/chart/<ticker>용 티커 (005930.KS / 196170.KQ)."""
+    row = kr_by_code.get(code) or {}
+    t = str(row.get("ticker") or "").strip()
+    if t and ("." in t):
+        return t
+    mkt = str(row.get("market") or "").upper()
+    suffix = ".KQ" if mkt == "KOSDAQ" else ".KS"
+    return f"{code}{suffix}"
+
+
+def norm_ymd(raw: str | None) -> str:
+    """'2026.12.14' 또는 '20261214' → '2026-12-14'."""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if len(s) == 8 and s.isdigit():
+        return f"{s[:4]}-{s[4:6]}-{s[6:]}"
+    return s.replace(".", "-")[:10]
+
+
 def summarize_quote(q: dict | None) -> dict:
     """JSONL 기록 및 슬리피지 분석용 시세 스냅숏 요약."""
     if not isinstance(q, dict):
@@ -204,12 +327,45 @@ def summarize_quote(q: dict | None) -> dict:
     }
 
 
+def extract_nxt_price(q: dict | None) -> tuple[int, int | None, int | None, int | None, int | None]:
+    """넥스트 프리마켓 quote에서 (nxt_last, bid1, ask1, lower, upper) 추출.
+    quote.price는 KRX(J) 기준이므로 넥스트 체결가(venue=='NX'의 trade.price 또는 book.bids[0][0])를 우선 사용한다."""
+    if not isinstance(q, dict):
+        return 0, None, None, None, None
+    pr = q.get("price") or {}
+    tr = q.get("trade") or {}
+    bk = q.get("book") or {}
+    asks = bk.get("asks") or []
+    bids = bk.get("bids") or []
+    ask1 = int(asks[0][0]) if asks and asks[0] else None
+    bid1 = int(bids[0][0]) if bids and bids[0] else None
+    lower = int(pr.get("lower") or 0) or None
+    upper = int(pr.get("upper") or 0) or None
+    nxt_last = 0
+    if q.get("venue") == "NX":
+        if tr.get("venue") in (None, "NX") and tr.get("price"):
+            nxt_last = int(tr["price"])
+        elif bk.get("venue") in (None, "NX") and bk.get("price"):
+            nxt_last = int(bk["price"])
+        elif bid1:
+            nxt_last = int(bid1)
+    return nxt_last, bid1, ask1, lower, upper
+
+
 def is_safe_test_base(base_url: str) -> bool:
     """5001 및 원격 서버에는 절대 reset을 보내지 않기 위한 안전 검사."""
     u = urlparse(base_url)
     host = (u.hostname or "").lower()
     port = u.port or (443 if u.scheme == "https" else 80)
     return host in ("127.0.0.1", "localhost", "::1") and port != 5001
+
+
+def _prune_day_dict(d: dict, keep: int = 14) -> None:
+    """날짜 키(YYYY-MM-DD) 딕셔너리가 무한히 커지지 않게 최근 keep일만 유지."""
+    if len(d) <= keep:
+        return
+    for k in sorted(d.keys())[:-keep]:
+        d.pop(k, None)
 
 
 # ── JSONL 로거 & 통합 봇 상태 (logs/paperlab/state.json) ───────────────────────
@@ -241,7 +397,7 @@ class JsonlLogger:
 
 
 class BotState:
-    """단일 계좌 3전략 통합 상태 (order_id→strategy, 전략별 포지션·쓴 돈·오류 연속 횟수 등)."""
+    """단일 계좌 6전략 통합 상태 (기존 3전략 state.json을 읽어도 새 전략 키가 없어도 깨지지 않게 보완)."""
 
     def __init__(self, path: str):
         self.path = path
@@ -254,17 +410,30 @@ class BotState:
             "round_id": None,
             "start_cash": int(CONFIG["start_cash"]),
             "order_strategy": {},          # str(order_id) -> strategy
-            "order_meta": {},              # str(order_id) -> {strategy, code, name, side, otype, price, est_price, qty, session, day}
-            "strategy_positions": {s: {} for s in STRATEGIES},  # strategy -> {code: {qty, cost, avg, entry_day, name}}
-            "strategy_realized_pnl": {s: 0 for s in STRATEGIES},  # strategy -> 누적 실현손익(원)
-            "strategy_buy_fees": {s: 0 for s in STRATEGIES},      # strategy -> 누적 매수 수수료(원)
+            "order_meta": {},              # str(order_id) -> {strategy, code, name, side, otype, price, est_price, qty, session, day, tag?}
+            "strategy_positions": {s: {} for s in STRATEGIES},   # strategy -> {code: {qty, cost, avg, entry_day, name}}
+            "strategy_realized_pnl": {s: 0 for s in STRATEGIES}, # strategy -> 누적 실현손익(원)
+            "strategy_buy_fees": {s: 0 for s in STRATEGIES},     # strategy -> 누적 매수 수수료(원)
             "seen_fill_ids": [],           # 처리 완료한 fill id
-            "daily_orders": {},            # YYYY-MM-DD -> 3전략 합 주문 건수
+            "daily_orders": {},            # YYYY-MM-DD -> 단타(①~⑤) 합 주문 건수
+            "daily_orders_swing": {},      # YYYY-MM-DD -> ⑥ 스윙 주문 건수
             "consecutive_errors": {"day": "", "count": 0, "halted": False, "last_error": ""},
-            "selected_close": {},          # YYYY-MM-DD -> [candidate dict, ...]
+            "selected_close": {},          # YYYY-MM-DD -> ③ 후보 리스트
+            "selected_leader": {},         # YYYY-MM-DD -> ④ 전날 주도주 후보 리스트
+            "selected_flow": {},           # YYYY-MM-DD -> ⑤ 저녁 수급 후보 리스트
             "gap_attempted": {},           # YYYY-MM-DD -> [code, ...]
             "close_attempted": {},         # YYYY-MM-DD -> [code, ...]
             "cond_attempted": {},          # YYYY-MM-DD -> [code, ...]
+            "leader_attempted": {},        # YYYY-MM-DD -> [code, ...]
+            "flow_attempted": {},          # YYYY-MM-DD -> [code, ...]
+            "flow_repriced": {},           # YYYY-MM-DD -> [code, ...] (19:55 1회 정정 완료)
+            "swing_attempted": {},         # YYYY-MM-DD -> [code, ...] (당일 시가 매수 시도)
+            "swing_meta": {},              # code -> {tranches_filled, tranche_order_ids, tranche_days, half_tp_done, entry_day}
+            "swing_ma": {},                # YYYY-MM-DD -> {code: {day, close, ma20, ma60, bars}}
+            "swing_next_actions": {},      # YYYY-MM-DD -> {code: {action, reason, close, ma20, ma60}}
+            "swing_inv_daily": {},         # code -> {YYYY-MM-DD: {foreign, institution}} (10거래일 누적용)
+            "nxt_cache": {},               # YYYY-MM-DD -> {code: bool}
+            "missed_seen": {},             # YYYY-MM-DD -> ["strategy:code", ...]
         }
 
     def _load(self):
@@ -276,7 +445,7 @@ class BotState:
                 for k, default in blank.items():
                     if k in loaded and isinstance(loaded[k], type(default)):
                         self.data[k] = loaded[k]
-                # 전략 키 보완
+                # 기존 state.json에 새 전략 키가 없어도 안전하게 채움
                 for s in STRATEGIES:
                     self.data["strategy_positions"].setdefault(s, {})
                     self.data["strategy_realized_pnl"].setdefault(s, 0)
@@ -289,7 +458,7 @@ class BotState:
             pass
 
     def reset_for_round(self, round_id: int | None, start_cash: int):
-        """새 회차가 시작되면 이전 회차의 포지션·주문 꼬리표·실현손익을 초기화한다."""
+        """새 회차가 시작되면 이전 회차의 포지션·주문 꼬리표·실현손익·스윙 메타를 초기화한다."""
         self.data["round_id"] = round_id
         self.data["start_cash"] = int(start_cash or CONFIG["start_cash"])
         self.data["order_strategy"] = {}
@@ -298,16 +467,26 @@ class BotState:
         self.data["strategy_realized_pnl"] = {s: 0 for s in STRATEGIES}
         self.data["strategy_buy_fees"] = {s: 0 for s in STRATEGIES}
         self.data["seen_fill_ids"] = []
+        self.data["swing_meta"] = {}
+        self.data["swing_next_actions"] = {}
 
     def save(self):
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        for k in (
+            "daily_orders", "daily_orders_swing", "selected_close", "selected_leader",
+            "selected_flow", "gap_attempted", "close_attempted", "cond_attempted",
+            "leader_attempted", "flow_attempted", "flow_repriced", "swing_attempted",
+            "swing_ma", "swing_next_actions", "nxt_cache", "missed_seen",
+        ):
+            if isinstance(self.data.get(k), dict):
+                _prune_day_dict(self.data[k], keep=14)
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(self.data, f, ensure_ascii=False, indent=2)
         os.replace(tmp, self.path)
 
 
-# ── 서버 API 클라이언트 (기존 API만 사용 + 동시 quote 2종목 상한) ─────────────────
+# ── 서버 API 클라이언트 (기존 HTTP API만 사용 + 동시 quote 2종목 상한) ──────────
 class PaperApiClient:
     def __init__(self, base: str, cond_base: str | None = None):
         self.base = base.rstrip("/")
@@ -339,10 +518,8 @@ class PaperApiClient:
     def can_quote(self, code: str) -> bool:
         """동시에 quote하는 종목이 max_concurrent_quotes(2개) 이하인지 검사."""
         self._prune_active_quotes()
-        # 이번 step 내 서로 다른 종목 수 2개 이하
         if code not in self._step_quote_codes and len(self._step_quote_codes) >= self.max_quotes:
             return False
-        # 120초(_pp_focus) 창 내 서로 다른 종목 수 2개 이하
         if code not in self._active_quotes and len(self._active_quotes) >= self.max_quotes:
             return False
         return True
@@ -370,7 +547,8 @@ class PaperApiClient:
         """실제 주문 직전 종목만 /api/paper/quote/<code> 조회 (동시 2종목 이하 + 10초 캐시).
         반환: (quote_dict, from_cache, cap_reason)."""
         now_m = time.monotonic()
-        cached = self._quote_cache.get(code)
+        cache_key = f"{code}:{session or ''}"
+        cached = self._quote_cache.get(cache_key)
         if not force and cached and (now_m - cached[0]) < self.quote_gap:
             return cached[1], True, None
         if not self.can_quote(code):
@@ -384,7 +562,7 @@ class PaperApiClient:
         r.raise_for_status()
         d = r.json()
         now_m2 = time.monotonic()
-        self._quote_cache[code] = (now_m2, d)
+        self._quote_cache[cache_key] = (now_m2, d)
         self._active_quotes[code] = now_m2
         self._step_quote_codes.add(code)
         return d, False, None
@@ -450,8 +628,72 @@ class PaperApiClient:
         d = r.json()
         return d if isinstance(d, dict) else {}
 
+    def get_kr_flow(self, code: str) -> tuple[dict | None, str]:
+        """종목 수급(/api/kr-flow/<code>): base 우선, KIS 없거나 실패 시 cond_base(집 서버) 읽기 전용 폴백."""
+        for label, host in (("base", self.base), ("cond_base", self.cond_base)):
+            if label == "cond_base" and self.cond_base == self.base:
+                continue
+            try:
+                r = self.sess.get(f"{host}/api/kr-flow/{code}", timeout=max(self.timeout, 15.0))
+                if r.status_code == 200:
+                    d = r.json()
+                    if isinstance(d, dict) and not d.get("error"):
+                        return d, label
+            except Exception:
+                continue
+        return None, "none"
 
-# ── 통합 모의투자 봇 (1계좌 + 3전략) ──────────────────────────────────────────
+    def get_kr_investor(self, code: str) -> tuple[list[dict], str]:
+        """종목 최근 5일 투자자별 순매수(/api/kr-investor/<code>, 네이버 캐시): base 우선, 실패 시 cond_base 폴백."""
+        for label, host in (("base", self.base), ("cond_base", self.cond_base)):
+            if label == "cond_base" and self.cond_base == self.base:
+                continue
+            try:
+                r = self.sess.get(f"{host}/api/kr-investor/{code}", timeout=self.timeout)
+                if r.status_code == 200:
+                    d = r.json()
+                    if isinstance(d, list) and d:
+                        return d, label
+            except Exception:
+                continue
+        return [], "none"
+
+    def get_kr_short(self, code: str) -> tuple[dict | None, str]:
+        """종목 수급 보조(/api/kr-short/<code> — d1/d5/d20 합계): base 우선, 실패 시 cond_base 폴백."""
+        for label, host in (("base", self.base), ("cond_base", self.cond_base)):
+            if label == "cond_base" and self.cond_base == self.base:
+                continue
+            try:
+                r = self.sess.get(f"{host}/api/kr-short/{code}", timeout=max(self.timeout, 15.0))
+                if r.status_code == 200:
+                    d = r.json()
+                    if isinstance(d, dict) and d.get("investor"):
+                        return d, label
+            except Exception:
+                continue
+        return None, "none"
+
+    def get_chart_daily(self, ticker: str, period: str = "6mo") -> list[dict]:
+        """일봉 차트(/api/chart/<ticker>?period=6mo&interval=1d): 20·60일선 계산용."""
+        for label, host in (("base", self.base), ("cond_base", self.cond_base)):
+            if label == "cond_base" and self.cond_base == self.base:
+                continue
+            try:
+                r = self.sess.get(
+                    f"{host}/api/chart/{ticker}",
+                    params={"period": period, "interval": "1d"},
+                    timeout=max(self.timeout, 15.0),
+                )
+                if r.status_code == 200:
+                    d = r.json()
+                    if isinstance(d, list) and len(d) >= 20:
+                        return d
+            except Exception:
+                continue
+        return []
+
+
+# ── 통합 모의투자 봇 (1계좌 1억 + 6전략) ──────────────────────────────────────
 class PaperBot:
     def __init__(
         self,
@@ -471,9 +713,12 @@ class PaperBot:
         self.logger = JsonlLogger(log_dir, dry_run)
         sf = state_file or os.path.join(log_dir, "state.json")
         self.state = BotState(sf)
-        self._cond_cache: dict[str, tuple[str, list[dict]]] = {}  # today -> (source, candidates)
+        self._cond_raw_cache: dict[str, tuple[str, list[dict]]] = {}  # today -> (source, raw_rows)
+        self._cond_kind_cache: dict[tuple[str, str], tuple[str, list[dict]]] = {}  # (today, strat) -> (source, cands)
+        self._preset_kinds_cache: dict[str, dict[str, str] | None] = {}  # today -> {preset_id: kind}
         self._dry_spent: dict[str, float] = {s: 0.0 for s in STRATEGIES}
         self._dry_owned: dict[str, str] = {}   # code -> strategy (dry-run 1회 내 중복 방지)
+        self._dry_missed_seen: set[tuple[str, str, str]] = set()
         self._step_errors = 0
 
     # ── 연속 오류 5회 중단 관리 ───────────────────────────────────────────
@@ -517,7 +762,7 @@ class PaperBot:
         return bool(ce.get("halted"))
 
     def _skip_once(self, server_now: datetime, strat: str, code: str, kind: str, **kw) -> None:
-        """12-14: 같은 날·같은 전략·같은 종목의 같은 생략 이유는 한 번만 기록(성적표 기록이 반복으로 가득 차던 것)."""
+        """같은 날·같은 전략·같은 종목의 같은 생략 이유는 한 번만 기록."""
         key = (server_now.strftime("%Y-%m-%d"), strat, code, kind)
         seen = self.__dict__.setdefault("_skip_seen", set())
         if key in seen:
@@ -525,20 +770,59 @@ class PaperBot:
         seen.add(key)
         self.logger.write(server_now, strat, "skip", code=code, **kw)
 
+    def _record_missed(
+        self,
+        server_now: datetime,
+        strategy: str,
+        code: str,
+        name: str,
+        price: int | float | None,
+        reason: str,
+        miss_kind: str = "",
+        **extra,
+    ) -> None:
+        """돈·종목 수·주문 상한 때문에 건너뛴 후보를 event='missed'로 기록 (같은 날 같은 종목 한 번만)."""
+        today = server_now.strftime("%Y-%m-%d")
+        if self.dry_run:
+            key = (today, strategy, code)
+            if key in self._dry_missed_seen:
+                return
+            self._dry_missed_seen.add(key)
+        else:
+            seen_list = self.state.data["missed_seen"].setdefault(today, [])
+            tag = f"{strategy}:{code}"
+            if tag in seen_list:
+                return
+            seen_list.append(tag)
+        px = int(price) if price and float(price) > 0 else None
+        self.logger.write(
+            server_now,
+            strategy,
+            "missed",
+            code=code,
+            name=name,
+            price=px,
+            miss_kind=miss_kind or None,
+            reason=reason,
+            **extra,
+        )
+
     # ── 회차·체결·전략별 예산·종목 소유권 관리 ─────────────────────────────
     def _ensure_round(self, st: dict, server_now: datetime) -> dict:
         if st.get("round"):
             rid = st["round"].get("id")
             sc = int(st["round"].get("start_cash") or CONFIG["start_cash"])
-            # 12-14: 시작 자금(CONFIG)을 바꾸면 장 시작 전(09:00 전)에 한 번 새 회차 — 장중에는 바꾸지 않는다
+            # 시작 자금(CONFIG)을 바꾸면 장 시작 전(09:00 전)에 한 번 새 회차 — 장중에는 바꾸지 않는다
             if sc != int(CONFIG["start_cash"]) and server_now.strftime("%H:%M") < "09:00" and not self.dry_run:
                 amt = int(CONFIG["start_cash"])
                 res = self.client.reset_round(amt)
                 new_st = res.get("state") or self.client.get_state()
                 nrid = (new_st.get("round") or {}).get("id")
                 self.state.reset_for_round(nrid, amt)
-                self.logger.write(server_now, self.strategies[0], "reset", amount=amt, round_id=nrid,
-                                  reason=f"시작 자금 변경({sc:,}원 → {amt:,}원)으로 새 회차 — 이전 회차 보유분은 정리됨")
+                self.logger.write(
+                    server_now, self.strategies[0], "reset", amount=amt, round_id=nrid,
+                    reason=f"{CONFIG['reset_reason']} ({sc:,}원 → {amt:,}원)으로 새 회차 — 이전 회차 보유분은 정리됨",
+                )
                 return new_st
             if self.state.data.get("round_id") is None:
                 self.state.data["round_id"] = rid
@@ -553,7 +837,7 @@ class PaperBot:
                 self.strategies[0],
                 "dry_reset",
                 amount=amt,
-                reason="회차가 없어 시작 자금으로 새 회차를 열었을 것(--dry-run으로 실행 생략)",
+                reason=f"{CONFIG['reset_reason']} — 회차가 없어 시작 자금으로 새 회차를 열었을 것(--dry-run으로 실행 생략)",
             )
             return {
                 **st,
@@ -576,7 +860,7 @@ class PaperBot:
             "reset",
             amount=amt,
             round_id=rid,
-            reason="진행 중인 회차가 없어 시험 DB에 새 회차 생성",
+            reason=f"{CONFIG['reset_reason']} — 진행 중인 회차가 없어 시험 DB에 새 회차 생성",
         )
         return new_st
 
@@ -584,6 +868,7 @@ class PaperBot:
         today = server_now.strftime("%Y-%m-%d")
         seen = set(self.state.data["seen_fill_ids"])
         order_strat = self.state.data["order_strategy"]
+        order_meta = self.state.data["order_meta"]
         fills = st.get("fills") or []
 
         for f in sorted(fills, key=lambda x: int(x.get("id") or 0)):
@@ -594,6 +879,7 @@ class PaperBot:
             self.state.data["seen_fill_ids"].append(fid)
             oid_str = str(f.get("order_id") or "")
             strat = order_strat.get(oid_str)
+            meta = order_meta.get(oid_str) or {}
             code = str(f.get("code") or "")
             name = str(f.get("name") or code)
             side = f.get("side")
@@ -623,12 +909,12 @@ class PaperBot:
                     reason="서버 체결 확인",
                 )
                 spos = self.state.data["strategy_positions"].setdefault(strat, {})
+                fts = f.get("trade_at") or f.get("ts")
+                fday = datetime.fromtimestamp(fts, KST).strftime("%Y-%m-%d") if fts else today
                 if side == "buy" and code and qty > 0:
                     cur = spos.get(code) or {"qty": 0, "cost": 0.0, "avg": 0.0, "entry_day": "", "name": name}
                     nq = int(cur.get("qty") or 0) + qty
                     ncost = float(cur.get("cost") or 0.0) + price * qty
-                    fts = f.get("trade_at") or f.get("ts")
-                    fday = datetime.fromtimestamp(fts, KST).strftime("%Y-%m-%d") if fts else today
                     spos[code] = {
                         "qty": nq,
                         "cost": round(ncost, 2),
@@ -637,6 +923,21 @@ class PaperBot:
                         "name": name,
                     }
                     self.state.data["strategy_buy_fees"][strat] = int(self.state.data["strategy_buy_fees"].get(strat, 0)) + fee
+                    if strat == "swing_accum":
+                        smeta = self.state.data["swing_meta"].setdefault(code, {
+                            "tranches_filled": 0,
+                            "tranche_order_ids": [],
+                            "tranche_days": [],
+                            "half_tp_done": False,
+                            "entry_day": fday,
+                        })
+                        if not smeta.get("entry_day"):
+                            smeta["entry_day"] = fday
+                        oids = smeta.setdefault("tranche_order_ids", [])
+                        if oid_str and oid_str not in oids:
+                            oids.append(oid_str)
+                            smeta["tranches_filled"] = min(int(CONFIG["swing_accum"]["tranches"]), len(oids))
+                            smeta.setdefault("tranche_days", []).append(fday)
                 elif side == "sell" and code and qty > 0:
                     cur = spos.get(code)
                     if cur:
@@ -645,9 +946,20 @@ class PaperBot:
                         rem_q = max(0, old_q - qty)
                         if rem_q <= 0:
                             del spos[code]
+                            if strat == "swing_accum":
+                                self.state.data["swing_meta"].pop(code, None)
                         else:
                             cur["qty"] = rem_q
                             cur["cost"] = round(old_cost * (rem_q / old_q), 2) if old_q > 0 else 0.0
+                            if strat == "swing_accum" and meta.get("tag") == "swing_half_tp":
+                                smeta = self.state.data["swing_meta"].setdefault(code, {
+                                    "tranches_filled": 1,
+                                    "tranche_order_ids": [],
+                                    "tranche_days": [cur.get("entry_day") or fday],
+                                    "half_tp_done": False,
+                                    "entry_day": cur.get("entry_day") or fday,
+                                })
+                                smeta["half_tp_done"] = True
                     self.state.data["strategy_realized_pnl"][strat] = int(
                         self.state.data["strategy_realized_pnl"].get(strat, 0)
                     ) + int(pnl or 0)
@@ -660,6 +972,8 @@ class PaperBot:
                         rem_q = max(0, old_q - qty)
                         if rem_q <= 0:
                             del self.state.data["strategy_positions"][s][code]
+                            if s == "swing_accum":
+                                self.state.data["swing_meta"].pop(code, None)
                         else:
                             cur["qty"] = rem_q
                             cur["cost"] = round(float(cur.get("cost") or 0.0) * (rem_q / old_q), 2) if old_q > 0 else 0.0
@@ -685,9 +999,8 @@ class PaperBot:
         return rem_qty * est_px * (1.0 + float(CONFIG["fee_rate"]))
 
     def _strategy_budget_info(self, strategy: str, st: dict) -> dict:
-        """전략별 1/3 예산 한도·쓴 돈(보유 원가 + 미체결 매수 예약 + dry)·남은 예산 계산."""
-        start_cash = int((st.get("round") or {}).get("start_cash") or self.state.data.get("start_cash") or CONFIG["start_cash"])
-        allocated = int(start_cash * float(CONFIG["budget_fraction"]))
+        """전략별 고정 배정 금액(단타 ①~⑤ 각 1,000만, ⑥ 5,000만)·쓴 돈·남은 예산 계산."""
+        allocated = int(CONFIG[strategy]["allocated_cash"])
         realized_pnl = int(self.state.data["strategy_realized_pnl"].get(strategy, 0))
         buy_fees = int(self.state.data["strategy_buy_fees"].get(strategy, 0))
         budget_cap = max(0.0, float(allocated + realized_pnl - buy_fees))
@@ -759,6 +1072,7 @@ class PaperBot:
                 "code": code,
                 "name": (sp or {}).get("name") or rec.get("name") or code,
                 "qty": sq,
+                "cost": float(rec.get("cost") if rec.get("cost") is not None else (sq * float(rec.get("avg") or 0.0))),
                 "server_qty": srv_qty,
                 "sellable": min(sq, srv_sellable) if sp else 0,
                 "avg": float(rec.get("avg") or (sp or {}).get("avg") or 0.0),
@@ -767,16 +1081,33 @@ class PaperBot:
             })
         return out
 
-    def _today_order_count(self, st: dict, today: str) -> int:
-        srv_cnt = sum(1 for o in (st.get("orders") or []) if o.get("day") == today)
-        local_cnt = int(self.state.data["daily_orders"].get(today, 0))
+    def _order_cap_for(self, strategy: str) -> tuple[int, str]:
+        if strategy in SWING_STRATEGIES:
+            return int(CONFIG["max_daily_orders_swing"]), "daily_orders_swing"
+        return int(CONFIG["max_daily_orders"]), "daily_orders"
+
+    def _today_order_count(self, st: dict, today: str, strategy: str) -> int:
+        _cap, key = self._order_cap_for(strategy)
+        order_strat = self.state.data["order_strategy"]
+        if strategy in SWING_STRATEGIES:
+            srv_cnt = sum(
+                1 for o in (st.get("orders") or [])
+                if o.get("day") == today and order_strat.get(str(o.get("id"))) in SWING_STRATEGIES
+            )
+        else:
+            srv_cnt = sum(
+                1 for o in (st.get("orders") or [])
+                if o.get("day") == today and order_strat.get(str(o.get("id"))) not in SWING_STRATEGIES
+            )
+        local_cnt = int(self.state.data[key].get(today, 0))
         cnt = max(srv_cnt, local_cnt)
-        self.state.data["daily_orders"][today] = cnt
+        self.state.data[key][today] = cnt
         return cnt
 
-    def _bump_order_count(self, today: str) -> int:
-        cnt = int(self.state.data["daily_orders"].get(today, 0)) + 1
-        self.state.data["daily_orders"][today] = cnt
+    def _bump_order_count(self, today: str, strategy: str) -> int:
+        _cap, key = self._order_cap_for(strategy)
+        cnt = int(self.state.data[key].get(today, 0)) + 1
+        self.state.data[key][today] = cnt
         return cnt
 
     def _est_unit_cost(self, otype: str, limit_price: int | None, ref_price: int | None) -> float:
@@ -809,8 +1140,12 @@ class PaperBot:
         reason: str,
         ref_quote: dict | None = None,
         ref_price_hint: int | None = None,
+        meta_tag: str | None = None,
     ) -> tuple[bool, dict]:
         today = server_now.strftime("%Y-%m-%d")
+        rq = summarize_quote(ref_quote) if ref_quote else {}
+        ref_px_for_log = int(price) if (otype == "limit" and price) else int(rq.get("price") or ref_price_hint or 0)
+
         if self.is_halted(today):
             self.logger.write(
                 server_now, strategy, "skip", code=code, name=name, side=side,
@@ -818,13 +1153,14 @@ class PaperBot:
             )
             return False, st
 
-        cap = int(CONFIG["max_daily_orders"])
-        cur_cnt = self._today_order_count(st, today)
+        cap, _key = self._order_cap_for(strategy)
+        cur_cnt = self._today_order_count(st, today, strategy)
         if cur_cnt >= cap:
-            self.logger.write(
-                server_now, strategy, "skip", code=code, name=name, side=side,
-                reason=f"하루 주문 상한({cap}건, 3전략 합) 도달 — 추가 주문 중단",
-            )
+            cap_label = "스윙 별도" if strategy in SWING_STRATEGIES else "단타 합"
+            msg = f"하루 주문 상한({cap}건, {cap_label}) 도달 — 추가 주문 중단"
+            self.logger.write(server_now, strategy, "skip", code=code, name=name, side=side, reason=msg)
+            if side == "buy":
+                self._record_missed(server_now, strategy, code, name, ref_px_for_log, msg, miss_kind="daily_order_cap")
             return False, st
 
         # 같은 종목 중복 보유·미체결 최종 차단 (매수)
@@ -838,30 +1174,30 @@ class PaperBot:
                 )
                 return False, st
 
-            # 전략 1/3 예산 초과 최종 차단
+            # 전략 예산 초과 최종 차단
             binfo = self._strategy_budget_info(strategy, st)
             rq_px = ((ref_quote or {}).get("price") or {}).get("price") or ref_price_hint
             unit_cost = self._est_unit_cost(otype, price, int(rq_px) if rq_px else None)
             if unit_cost <= 0 or binfo["effective_buy_limit"] < unit_cost:
+                msg = f"전략 예산 초과 방지(쓴 돈 {binfo['spent']:,.0f}원 / 한도 {binfo['budget_cap']:,.0f}원, 남은 예산 {binfo['remaining']:,.0f}원)"
                 self.logger.write(
                     server_now, strategy, "skip", code=code, name=name, side=side,
-                    spent=round(binfo["spent"]),
-                    budget_cap=round(binfo["budget_cap"]),
-                    remaining=round(binfo["remaining"]),
-                    reason=f"전략 예산 초과 방지(쓴 돈 {binfo['spent']:,.0f}원 / 한도 {binfo['budget_cap']:,.0f}원, 남은 예산 {binfo['remaining']:,.0f}원)",
+                    spent=round(binfo["spent"]), budget_cap=round(binfo["budget_cap"]),
+                    remaining=round(binfo["remaining"]), reason=msg,
                 )
+                self._record_missed(server_now, strategy, code, name, ref_px_for_log, msg, miss_kind="budget")
                 return False, st
             max_affordable = int(binfo["effective_buy_limit"] // unit_cost)
             if qty > max_affordable:
                 qty = max_affordable
             if qty <= 0 or (qty * unit_cost) > binfo["remaining"] + 1e-6:
+                msg = f"전략 예산 부족으로 매수 중단(남은 예산 {binfo['remaining']:,.0f}원)"
                 self.logger.write(
                     server_now, strategy, "skip", code=code, name=name, side=side,
-                    spent=round(binfo["spent"]),
-                    budget_cap=round(binfo["budget_cap"]),
-                    remaining=round(binfo["remaining"]),
-                    reason=f"전략 예산 부족으로 매수 중단(남은 예산 {binfo['remaining']:,.0f}원)",
+                    spent=round(binfo["spent"]), budget_cap=round(binfo["budget_cap"]),
+                    remaining=round(binfo["remaining"]), reason=msg,
                 )
+                self._record_missed(server_now, strategy, code, name, ref_px_for_log, msg, miss_kind="budget")
                 return False, st
         else:
             # 매도는 반드시 이 전략이 보유한 수량까지만
@@ -874,18 +1210,17 @@ class PaperBot:
                 qty = allowed
 
         if qty <= 0:
-            self.logger.write(
-                server_now, strategy, "skip", code=code, name=name, side=side,
-                reason="주문 수량 0주(전략 예산 또는 이 전략 보유 매도 가능 수량 부족)",
-            )
+            msg = "주문 수량 0주(전략 예산 또는 이 전략 보유 매도 가능 수량 부족)"
+            self.logger.write(server_now, strategy, "skip", code=code, name=name, side=side, reason=msg)
+            if side == "buy":
+                self._record_missed(server_now, strategy, code, name, ref_px_for_log, msg, miss_kind="budget")
             return False, st
 
-        rq = summarize_quote(ref_quote) if ref_quote else {}
-        est_px = int(price) if (otype == "limit" and price) else int(rq.get("price") or ref_price_hint or 0)
+        est_px = ref_px_for_log
         est_cost = qty * self._est_unit_cost(otype, price, est_px or None)
 
         if self.dry_run:
-            self._bump_order_count(today)
+            self._bump_order_count(today, strategy)
             if side == "buy":
                 self._dry_spent[strategy] = self._dry_spent.get(strategy, 0.0) + est_cost
                 self._dry_owned[code] = strategy
@@ -893,7 +1228,7 @@ class PaperBot:
                 server_now, strategy, "dry_order",
                 code=code, name=name, side=side, otype=otype, price=price,
                 qty=qty, session=session, est_cost=round(est_cost),
-                reason=reason, ref_quote=rq,
+                tag=meta_tag, reason=reason, ref_quote=rq,
             )
             return True, st
 
@@ -904,7 +1239,7 @@ class PaperBot:
             return False, st
 
         if status_code == 200 and body.get("order"):
-            self._bump_order_count(today)
+            self._bump_order_count(today, strategy)
             o = body["order"]
             oid = o.get("id")
             if oid is not None:
@@ -922,12 +1257,13 @@ class PaperBot:
                     "session": session,
                     "day": o.get("day") or today,
                     "ts": server_now.strftime("%Y-%m-%d %H:%M:%S"),
+                    "tag": meta_tag,
                 }
             self.logger.write(
                 server_now, strategy, "order",
                 order_id=oid, status=o.get("status"), filled=o.get("filled"), avg_fill=o.get("avg_fill"),
                 code=code, name=name, side=side, otype=otype, price=price,
-                qty=qty, session=session, reason=reason, ref_quote=rq,
+                qty=qty, session=session, tag=meta_tag, reason=reason, ref_quote=rq,
             )
             new_st = body.get("state") or st
             self._sync_fills_and_state(new_st, server_now)
@@ -1005,12 +1341,186 @@ class PaperBot:
             self._record_error(server_now, strategy, "/api/kr-stocks 조회 실패", str(e))
             return [], {}
 
-    # ── 전략 1: cond_next_open (전날 조건검색 → 다음 날 시가 동시호가) ─────────
-    def _load_prev_cond_signals(self, today: str, server_now: datetime) -> tuple[str, list[dict]]:
-        if today in self._cond_cache:
-            return self._cond_cache[today]
+    # ── 공용: 정규장 익절(+TP% 지정가) + 손절(-SL% 시장가) 감시 (①·②·④ 공용) ─
+    def _monitor_tp_sl_regular(
+        self,
+        strat: str,
+        st: dict,
+        server_now: datetime,
+        kr_by_code: dict[str, dict],
+        take_profit_pct: float,
+        stop_loss_pct: float,
+    ) -> dict:
+        today = server_now.strftime("%Y-%m-%d")
+        positions = self._strategy_positions(strat, st)
+        for pos in positions:
+            if self.is_halted(today):
+                break
+            code, name, avg = pos["code"], pos["name"], float(pos["avg"])
+            sellable = int(pos.get("sellable") or 0)
+            open_orders = self._strategy_open_orders(strat, st)
+            pos_sells = [o for o in open_orders if o.get("code") == code and o.get("side") == "sell"]
 
-        cfg = CONFIG["cond_next_open"]
+            # 1차 가격 감시 (KIS quote 없이 서버 last / 네이버 캐시 사용)
+            est_last = int(pos.get("last") or (kr_by_code.get(code) or {}).get("price") or 0)
+            near_stop = bool(est_last > 0 and avg > 0 and ((est_last / avg - 1.0) * 100.0) <= stop_loss_pct + 0.3)
+            need_tp = sellable > 0 and not pos_sells
+
+            if not near_stop and not need_tp:
+                continue
+
+            q = self._safe_quote(strat, server_now, code, name=name, session="regular")
+            if not q:
+                continue
+            pr = q.get("price") or {}
+            tr = q.get("trade") or {}
+            last = int(tr.get("price") or pr.get("price") or 0)
+            upper = int(pr.get("upper") or 0) or None
+            lower = int(pr.get("lower") or 0) or None
+            if last <= 0 or avg <= 0:
+                continue
+            chg_from_avg = (last / avg - 1.0) * 100.0
+
+            if chg_from_avg <= stop_loss_pct:
+                for o in pos_sells:
+                    _ok, st = self._cancel_order(strat, st, server_now, o, f"손절({chg_from_avg:.2f}%) 실행 전 기존 매도 취소")
+                refreshed = next((p for p in self._strategy_positions(strat, st) if p["code"] == code), pos)
+                sqty = int(refreshed.get("sellable") or 0)
+                _ok, st = self._submit_order(
+                    strat, st, server_now, code, name, "sell", "market", None, sqty, "regular",
+                    f"손절 도달(평단 {avg:,.0f}원 대비 {chg_from_avg:.2f}% ≤ {stop_loss_pct}%)",
+                    ref_quote=q, ref_price_hint=last,
+                )
+                continue
+
+            if need_tp:
+                tp_price = round_tick(avg * (1.0 + take_profit_pct / 100.0), mode="up", lower=lower, upper=upper)
+                _ok, st = self._submit_order(
+                    strat, st, server_now, code, name, "sell", "limit", tp_price, sellable, "regular",
+                    f"익절 지정가 등록(평단 {avg:,.0f}원 대비 +{take_profit_pct}% → {tp_price:,}원)",
+                    ref_quote=q, ref_price_hint=last,
+                )
+        return st
+
+    # ── 공용: 넥스트 프리마켓 손절/익절 감시 (③·⑤ 공용) ─────────────────────
+    def _monitor_nxt_pre_exits(
+        self,
+        strat: str,
+        st: dict,
+        server_now: datetime,
+        stop_loss_pct: float,
+        take_profit_pct: float | None = None,
+    ) -> dict:
+        """다음 날 08:00~08:50 넥스트 프리마켓(session='nxt_pre')에서 넥스트 종목 손절(및 ⑤ 익절) 처리.
+        넥스트 종목 여부는 /api/paper/quote/<code>?session=nxt_pre 응답의 nxt(bool)로 판별 후 당일 캐시한다."""
+        today = server_now.strftime("%Y-%m-%d")
+        nxt_day_cache = self.state.data["nxt_cache"].setdefault(today, {})
+        positions = self._strategy_positions(strat, st)
+
+        for pos in positions:
+            if self.is_halted(today):
+                break
+            code, name, avg = pos["code"], pos["name"], float(pos["avg"])
+            entry_day = pos.get("entry_day") or ""
+            if entry_day == today or avg <= 0:
+                continue
+            if nxt_day_cache.get(code) is False:
+                continue
+
+            open_orders = self._strategy_open_orders(strat, st)
+            pos_sells = [o for o in open_orders if o.get("code") == code and o.get("side") == "sell"]
+            sellable = int(pos.get("sellable") or 0)
+            if sellable <= 0 and not pos_sells:
+                continue
+
+            q = self._safe_quote(strat, server_now, code, name=name, session="nxt_pre")
+            if not q:
+                continue
+            is_nxt = bool(q.get("nxt"))
+            nxt_day_cache[code] = is_nxt
+            if not is_nxt:
+                self._skip_once(
+                    server_now, strat, code, "not_nxt", name=name,
+                    reason="넥스트레이드 미상장 종목(quote.nxt=False) — 프리마켓 건너뛰고 시가 동시호가 대기",
+                )
+                continue
+
+            nxt_last, bid1, _ask1, lower, upper = extract_nxt_price(q)
+            if nxt_last <= 0:
+                self._skip_once(
+                    server_now, strat, code, "no_nxt_px", name=name,
+                    reason="넥스트 프리마켓 시세(NX) 아직 없음 — 다음 주기 재확인",
+                )
+                continue
+
+            chg_from_avg = (nxt_last / avg - 1.0) * 100.0
+
+            # 1) 손절 우선 체크 (-2% 또는 -1.5%)
+            if chg_from_avg <= stop_loss_pct:
+                for o in pos_sells:
+                    _ok, st = self._cancel_order(strat, st, server_now, o, f"넥스트 프리 손절({chg_from_avg:.2f}%) 전 기존 매도 취소")
+                refreshed = next((p for p in self._strategy_positions(strat, st) if p["code"] == code), pos)
+                sqty = int(refreshed.get("sellable") or 0)
+                if sqty <= 0:
+                    continue
+                ok, st = self._submit_order(
+                    strat, st, server_now, code, name, "sell", "market", None, sqty, "nxt_pre",
+                    f"넥스트 프리마켓 손절(평단 {avg:,.0f}원 대비 {chg_from_avg:.2f}% ≤ {stop_loss_pct}%, NX {nxt_last:,}원)",
+                    ref_quote=q, ref_price_hint=nxt_last,
+                )
+                if not ok and not self.dry_run and not self.is_halted(today):
+                    # 넥스트 프리 시장가가 거절되면 최우선 매수호가/현재가 지정가로 폴백
+                    lim_px = round_tick(bid1 or nxt_last, mode="down", lower=lower, upper=upper)
+                    _ok2, st = self._submit_order(
+                        strat, st, server_now, code, name, "sell", "limit", lim_px, sqty, "nxt_pre",
+                        f"넥스트 프리마켓 시장가 실패 → 지정가({lim_px:,}원) 손절 폴백",
+                        ref_quote=q, ref_price_hint=nxt_last,
+                    )
+                continue
+
+            # 2) 익절 지정가 등록 (⑤ +3%)
+            if take_profit_pct is not None and sellable > 0 and not pos_sells:
+                tp_price = round_tick(avg * (1.0 + take_profit_pct / 100.0), mode="up", lower=lower, upper=upper)
+                _ok, st = self._submit_order(
+                    strat, st, server_now, code, name, "sell", "limit", tp_price, sellable, "nxt_pre",
+                    f"넥스트 프리마켓 익절 지정가 등록(평단 {avg:,.0f}원 대비 +{take_profit_pct}% → {tp_price:,}원)",
+                    ref_quote=q, ref_price_hint=nxt_last,
+                )
+        return st
+
+    # ── 공용: 조건검색 프리셋 kind 조회 & 전날 조건검색 신호 로드 (①·⑥ 공용) ──
+    def _load_preset_kinds(self, today: str, server_now: datetime, strategy: str) -> dict[str, str] | None:
+        """/api/cond-search의 presets[].kind 로 preset_id → kind(단타·단스·스윙·스중·멀티) 맵 조회."""
+        if today in self._preset_kinds_cache:
+            return self._preset_kinds_cache[today]
+        try:
+            cs = self.client.get_cond_state()
+            presets = cs.get("presets") or []
+            pmap = {
+                str(p["id"]): str(p["kind"]).strip()
+                for p in presets
+                if isinstance(p, dict) and p.get("id") and p.get("kind")
+            }
+            if pmap:
+                self._preset_kinds_cache[today] = pmap
+                return pmap
+            self.logger.write(
+                server_now, strategy, "decision",
+                reason="/api/cond-search 응답에 presets[].kind가 비어 있음 — kind 기반 필터 불가",
+            )
+        except Exception as e:
+            self.logger.write(
+                server_now, strategy, "decision",
+                reason=f"/api/cond-search(presets[].kind) 조회 실패: {str(e)[:120]}",
+            )
+        self._preset_kinds_cache[today] = None
+        return None
+
+    def _load_raw_prev_cond_rows(self, today: str, server_now: datetime, strategy: str, history_days: int = 10) -> tuple[str, list[dict]]:
+        """전날 조건검색 원시 신호 행 로드 (하루 1회 캐시, ①·⑥ 공용)."""
+        if today in self._cond_raw_cache:
+            return self._cond_raw_cache[today]
+
         rows: list[dict] = []
         source = "none"
 
@@ -1022,18 +1532,18 @@ class PaperBot:
                     rows = raw
                     source = f"signals_file:{self.signals_file}"
             except Exception as e:
-                self._record_error(server_now, "cond_next_open", "signals_file 읽기 실패", str(e))
+                self._record_error(server_now, strategy, "signals_file 읽기 실패", str(e))
 
         if not rows:
             try:
-                hist = self.client.get_cond_history(days=int(cfg["history_days"]))
+                hist = self.client.get_cond_history(days=history_days)
                 prev_rows = [r for r in hist if str(r.get("day") or "") < today and r.get("code")]
                 if prev_rows:
                     latest_day = max(str(r["day"]) for r in prev_rows)
                     rows = [r for r in prev_rows if str(r["day"]) == latest_day]
                     source = f"api_cond_history:{latest_day}"
             except Exception as e:
-                self.logger.write(server_now, "cond_next_open", "decision", reason=f"/api/cond-search/history 조회 실패(폴백 시도): {str(e)[:120]}")
+                self.logger.write(server_now, strategy, "decision", reason=f"/api/cond-search/history 조회 실패(폴백 시도): {str(e)[:120]}")
 
         if not rows:
             try:
@@ -1058,7 +1568,7 @@ class PaperBot:
                         rows = prev_tmp
                         source = f"api_cond_last_day:{prev_day or 'unknown'}"
             except Exception as e:
-                self.logger.write(server_now, "cond_next_open", "decision", reason=f"/api/cond-search 조회 실패(폴백 시도): {str(e)[:120]}")
+                self.logger.write(server_now, strategy, "decision", reason=f"/api/cond-search 조회 실패(폴백 시도): {str(e)[:120]}")
 
         if not rows and os.path.isfile(LOCAL_COND_DB):
             try:
@@ -1079,16 +1589,41 @@ class PaperBot:
                 finally:
                     con.close()
             except Exception as e:
-                self._record_error(server_now, "cond_next_open", "cond_hits.sqlite 읽기 실패", str(e))
+                self._record_error(server_now, strategy, "cond_hits.sqlite 읽기 실패", str(e))
 
+        self._cond_raw_cache[today] = (source, rows)
+        return source, rows
+
+    def _load_prev_cond_signals(
+        self, today: str, server_now: datetime, strategy: str, allowed_kinds: tuple[str, ...]
+    ) -> tuple[str, list[dict]]:
+        """전날 조건검색 신호를 presets[].kind(allowed_kinds)로 걸러 순위 매긴다.
+        kind를 못 받으면 매수하지 않고 이유를 기록한 뒤 빈 목록을 반환한다."""
+        ckey = (today, strategy)
+        if ckey in self._cond_kind_cache:
+            return self._cond_kind_cache[ckey]
+
+        cfg = CONFIG[strategy]
+        source, rows = self._load_raw_prev_cond_rows(today, server_now, strategy, history_days=int(cfg["history_days"]))
+        preset_kinds = self._load_preset_kinds(today, server_now, strategy)
+
+        # signals_file 항목 자체에 kind가 명시된 시험 입력은 예외적으로 허용
+        has_inline_kind = bool(self.signals_file and rows and any(r.get("kind") for r in rows))
+        if not preset_kinds and not has_inline_kind:
+            msg = f"프리셋 종류(presets[].kind)를 받지 못해 오늘 {strategy} 신규 매수를 생략합니다(허용: {','.join(allowed_kinds)})"
+            self._skip_once(server_now, strategy, "*", "no_preset_kinds", reason=msg)
+            self._cond_kind_cache[ckey] = ("no_preset_kinds", [])
+            return "no_preset_kinds", []
+
+        allowed_set = set(allowed_kinds)
         by_code: dict[str, dict] = {}
         for r in rows:
             code = str(r.get("code") or "").strip().zfill(6)
             if not code.isdigit():
                 continue
-            # 12-15 LS 검색식 38개(ls_…)·우량주판(pre_blue) 추가 — 회차 도중 후보 기준이 바뀌지 않게 기존 12개만 본다
             pid = str(r.get("preset") or "")
-            if pid.startswith("ls_") or pid == "pre_blue":
+            pkind = (preset_kinds or {}).get(pid) or (str(r.get("kind") or "").strip() if has_inline_kind else "")
+            if pkind not in allowed_set:
                 continue
             rec = by_code.setdefault(
                 code,
@@ -1097,26 +1632,38 @@ class PaperBot:
                     "name": str(r.get("name") or code).strip(),
                     "day": str(r.get("day") or ""),
                     "presets": set(),
+                    "kinds": set(),
                     "scans": 0,
                 },
             )
-            if r.get("preset"):
-                rec["presets"].add(str(r["preset"]))
+            if pid:
+                rec["presets"].add(pid)
+            if pkind:
+                rec["kinds"].add(pkind)
             rec["scans"] += int(r.get("scans") or 1)
 
         ranked = sorted(by_code.values(), key=lambda x: (-len(x["presets"]), -x["scans"], x["code"]))
         out = [
-            {"code": x["code"], "name": x["name"], "day": x["day"], "presets": sorted(x["presets"]), "scans": x["scans"]}
+            {
+                "code": x["code"],
+                "name": x["name"],
+                "day": x["day"],
+                "presets": sorted(x["presets"]),
+                "kinds": sorted(x["kinds"]),
+                "scans": x["scans"],
+            }
             for x in ranked
         ]
-        self._cond_cache[today] = (source, out)
+        self._cond_kind_cache[ckey] = (source, out)
         self.logger.write(
-            server_now, "cond_next_open", "candidates",
-            source=source, count=len(out), codes=[x["code"] for x in out[:15]],
-            reason="전날 조건검색 신호 종목 집계",
+            server_now, strategy, "candidates",
+            source=source, allowed_kinds=list(allowed_kinds), count=len(out),
+            codes=[x["code"] for x in out[:15]],
+            reason=f"전날 조건검색({','.join(allowed_kinds)}) 신호 종목 집계",
         )
         return source, out
 
+    # ── 전략 1: cond_next_open (전날 단타·단스 조건검색 → 다음 날 시가 동시호가) ─
     def _run_cond_next_open(self, st: dict, server_now: datetime, kr_by_code: dict[str, dict]) -> dict:
         strat = "cond_next_open"
         cfg = CONFIG[strat]
@@ -1131,16 +1678,37 @@ class PaperBot:
         if parse_hm(cfg["entry_start"]) <= hm <= parse_hm(cfg["entry_end"]):
             active_slots = len(held_codes | open_buy_codes)
             max_pos = int(cfg["max_positions"])
+            _src, cands = self._load_prev_cond_signals(today, server_now, strat, tuple(cfg["allowed_kinds"]))
+            attempted = set(self.state.data["cond_attempted"].get(today, []))
+
             if active_slots >= max_pos:
                 self.logger.write(server_now, strat, "decision", reason=f"최대 보유 슬롯({max_pos}종목) 도달 — 신규 매수 생략")
-            else:
-                _src, cands = self._load_prev_cond_signals(today, server_now)
-                attempted = set(self.state.data["cond_attempted"].get(today, []))
                 for cand in cands:
-                    if active_slots >= max_pos or self.is_halted(today):
+                    code, name = cand["code"], cand["name"]
+                    if code in held_codes or code in open_buy_codes or code in attempted:
+                        continue
+                    kr_px = int((kr_by_code.get(code) or {}).get("price") or 0)
+                    if kr_px > 0 and kr_px < int(cfg["min_price"]):
+                        continue
+                    self._record_missed(
+                        server_now, strat, code, name, kr_px,
+                        f"최대 보유 슬롯({max_pos}종목) 도달로 매수 건너뜀", miss_kind="max_positions",
+                    )
+            else:
+                for cand in cands:
+                    if self.is_halted(today):
                         break
                     code, name = cand["code"], cand["name"]
                     if code in held_codes or code in open_buy_codes or code in attempted:
+                        continue
+                    kr_row = kr_by_code.get(code)
+                    kr_px = int(kr_row.get("price") or 0) if kr_row else 0
+                    if active_slots >= max_pos:
+                        if not (kr_px > 0 and kr_px < int(cfg["min_price"])):
+                            self._record_missed(
+                                server_now, strat, code, name, kr_px,
+                                f"최대 보유 슬롯({max_pos}종목) 도달로 매수 건너뜀", miss_kind="max_positions",
+                            )
                         continue
                     # 다른 전략이 보유·미체결 중이면 quote 호출 전에 먼저 걸러 KIS 절약
                     owner = self._code_owner(code, st)
@@ -1155,24 +1723,25 @@ class PaperBot:
                     slot_budget = binfo["budget_cap"] * float(cfg["slot_fraction"])
                     budget = min(slot_budget, binfo["effective_buy_limit"])
                     if binfo["effective_buy_limit"] < int(cfg["min_price"]):
+                        msg = f"전략 예산 초과 방지(쓴 돈 {binfo['spent']:,.0f}원 / 한도 {binfo['budget_cap']:,.0f}원, 남은 예산 {binfo['remaining']:,.0f}원)"
                         self.logger.write(
                             server_now, strat, "skip", code=code, name=name, side="buy",
                             spent=round(binfo["spent"]), budget_cap=round(binfo["budget_cap"]),
-                            remaining=round(binfo["remaining"]),
-                            reason=f"전략 예산 초과 방지(쓴 돈 {binfo['spent']:,.0f}원 / 한도 {binfo['budget_cap']:,.0f}원, 남은 예산 {binfo['remaining']:,.0f}원)",
+                            remaining=round(binfo["remaining"]), reason=msg,
                         )
-                        break
-                    kr_row = kr_by_code.get(code)
-                    kr_px = int(kr_row.get("price") or 0) if kr_row else 0
+                        self._record_missed(server_now, strat, code, name, kr_px, msg, miss_kind="budget")
+                        continue
                     if kr_px > 0 and kr_px < int(cfg["min_price"]):
                         self.logger.write(server_now, strat, "skip", code=code, name=name, reason=f"기준가({kr_px}원) 최소가 미만")
                         continue
                     if kr_px > 0 and self._calc_buy_qty(budget, "market", None, kr_px) <= 0:
-                        self._skip_once(server_now, strat, code, "slot",
+                        msg = f"종목당 한도(약 {budget:,.0f}원)보다 1주 가격({kr_px:,}원)이 비싸 매수 생략 — 오늘은 이 종목 다시 기록 안 함"
+                        self._skip_once(
+                            server_now, strat, code, "slot",
                             name=name, side="buy", spent=round(binfo["spent"]), budget_cap=round(binfo["budget_cap"]),
-                            remaining=round(binfo["remaining"]), slot_budget=round(budget),
-                            reason=f"종목당 한도(약 {budget:,.0f}원)보다 1주 가격({kr_px:,}원)이 비싸 매수 생략 — 오늘은 이 종목 다시 기록 안 함",
+                            remaining=round(binfo["remaining"]), slot_budget=round(budget), reason=msg,
                         )
+                        self._record_missed(server_now, strat, code, name, kr_px, msg, miss_kind="budget")
                         continue
                     if not self.client.can_quote(code):
                         self.logger.write(
@@ -1193,7 +1762,7 @@ class PaperBot:
                     binfo = self._strategy_budget_info(strat, st)
                     budget = min(binfo["budget_cap"] * float(cfg["slot_fraction"]), binfo["effective_buy_limit"])
                     qty = self._calc_buy_qty(budget, "market", None, ref_px)
-                    reason = f"전날 조건검색({','.join(cand['presets']) or 'signal'}) → 시가 동시호가 매수(전략 1/3 예산 중 {int(cfg['slot_fraction']*100)}%)"
+                    reason = f"전날 단타·단스 조건검색({','.join(cand['presets']) or 'signal'}) → 시가 동시호가 매수(전략 예산 중 {int(cfg['slot_fraction']*100)}%)"
                     ok, st = self._submit_order(
                         strat, st, server_now, code, name, "buy", "market", None, qty, "auc_open", reason,
                         ref_quote=q, ref_price_hint=ref_px,
@@ -1205,60 +1774,17 @@ class PaperBot:
                         open_buy_codes.add(code)
 
         # ② 정규장(09:00~15:19): +5% 익절 지정가 유지 + -3% 손절 감시
-        #    평소 감시는 서버 positions.last 또는 /api/kr-stocks로 수행 → 실제 매도 주문 직전만 quote 호출!
         if parse_hm("09:00") <= hm < parse_hm("15:20"):
-            for pos in positions:
-                if self.is_halted(today):
-                    break
-                code, name, qty, avg = pos["code"], pos["name"], int(pos["qty"]), float(pos["avg"])
-                sellable = int(pos.get("sellable") or 0)
-                open_orders = self._strategy_open_orders(strat, st)
-                pos_sells = [o for o in open_orders if o.get("code") == code and o.get("side") == "sell"]
-
-                # 1차 가격 감시 (KIS quote 없이 서버 last / 네이버 캐시 사용)
-                est_last = int(pos.get("last") or (kr_by_code.get(code) or {}).get("price") or 0)
-                near_stop = bool(est_last > 0 and avg > 0 and ((est_last / avg - 1.0) * 100.0) <= float(cfg["stop_loss_pct"]) + 0.3)
-                need_tp = sellable > 0 and not pos_sells
-
-                if not near_stop and not need_tp:
-                    continue
-
-                q = self._safe_quote(strat, server_now, code, name=name, session="regular")
-                if not q:
-                    continue
-                pr = q.get("price") or {}
-                tr = q.get("trade") or {}
-                last = int(tr.get("price") or pr.get("price") or 0)
-                upper = int(pr.get("upper") or 0) or None
-                lower = int(pr.get("lower") or 0) or None
-                if last <= 0 or avg <= 0:
-                    continue
-                chg_from_avg = (last / avg - 1.0) * 100.0
-
-                if chg_from_avg <= float(cfg["stop_loss_pct"]):
-                    for o in pos_sells:
-                        _ok, st = self._cancel_order(strat, st, server_now, o, f"손절({chg_from_avg:.2f}%) 실행 전 기존 매도 취소")
-                    refreshed = next((p for p in self._strategy_positions(strat, st) if p["code"] == code), pos)
-                    sqty = int(refreshed.get("sellable") or 0)
-                    _ok, st = self._submit_order(
-                        strat, st, server_now, code, name, "sell", "market", None, sqty, "regular",
-                        f"손절 도달(평단 {avg:,.0f}원 대비 {chg_from_avg:.2f}% ≤ {cfg['stop_loss_pct']}%)",
-                        ref_quote=q, ref_price_hint=last,
-                    )
-                    continue
-
-                if need_tp:
-                    tp_price = round_tick(avg * (1.0 + float(cfg["take_profit_pct"]) / 100.0), mode="up", lower=lower, upper=upper)
-                    _ok, st = self._submit_order(
-                        strat, st, server_now, code, name, "sell", "limit", tp_price, sellable, "regular",
-                        f"익절 지정가 등록(평단 {avg:,.0f}원 대비 +{cfg['take_profit_pct']}% → {tp_price:,}원)",
-                        ref_quote=q, ref_price_hint=last,
-                    )
+            st = self._monitor_tp_sl_regular(
+                strat, st, server_now, kr_by_code,
+                take_profit_pct=float(cfg["take_profit_pct"]),
+                stop_loss_pct=float(cfg["stop_loss_pct"]),
+            )
 
         # ③ 15:20~15:29 종가 동시호가: 5거래일 이상 보유 종목 종가 정리
         if parse_hm(cfg["eod_close_start"]) <= hm <= parse_hm(cfg["eod_close_end"]):
             max_days = int(cfg["max_hold_trading_days"])
-            for pos in positions:
+            for pos in self._strategy_positions(strat, st):
                 if self.is_halted(today):
                     break
                 code, name = pos["code"], pos["name"]
@@ -1281,7 +1807,7 @@ class PaperBot:
                 )
         return st
 
-    # ── 전략 2: gap_pullback (09:00~09:30 갭상승 눌림 매수, -2% 손절, 15:15 전 정리) ─
+    # ── 전략 2: gap_pullback (09:00~09:30 갭상승 눌림 매수, +4% 익절 / -2% 손절 / 15:15 전 정리) ─
     def _run_gap_pullback(self, st: dict, server_now: datetime, kr_rows: list[dict], kr_by_code: dict[str, dict]) -> dict:
         strat = "gap_pullback"
         cfg = CONFIG[strat]
@@ -1296,43 +1822,59 @@ class PaperBot:
         if parse_hm(cfg["entry_start"]) <= hm <= parse_hm(cfg["entry_end"]):
             active_slots = len(held_codes | open_buy_codes)
             max_pos = int(cfg["max_positions"])
-            if active_slots < max_pos:
-                min_val = float(cfg["min_trading_value"]) * (0.2 if hm < parse_hm("09:05") else 1.0)
-                pre = []
-                for s in kr_rows:
-                    if (s.get("kind") or "stock") != "stock":
+            min_val = float(cfg["min_trading_value"]) * (0.2 if hm < parse_hm("09:05") else 1.0)
+            pre = []
+            for s in kr_rows:
+                if (s.get("kind") or "stock") != "stock":
+                    continue
+                code = str(s.get("code") or "").strip()
+                px = float(s.get("price") or 0)
+                chg = s.get("change_pct")
+                if not code or px < float(cfg["min_price"]) or chg is None:
+                    continue
+                if not (float(cfg["prefilter_chg_min"]) <= float(chg) <= float(cfg["prefilter_chg_max"])):
+                    continue
+                val = float(s.get("value") or (px * float(s.get("volume") or 0)))
+                if val < min_val:
+                    continue
+                pre.append({
+                    "code": code,
+                    "name": str(s.get("name") or code),
+                    "price": int(px),
+                    "change_pct": float(chg),
+                    "value": val,
+                })
+            pre.sort(key=lambda x: -x["value"])
+            shortlist = pre[: int(cfg["candidate_cap"])]
+            attempted = set(self.state.data["gap_attempted"].get(today, []))
+
+            if active_slots >= max_pos:
+                for cand in shortlist:
+                    code, name = cand["code"], cand["name"]
+                    if code in held_codes or code in open_buy_codes or code in attempted:
                         continue
-                    code = str(s.get("code") or "").strip()
-                    px = float(s.get("price") or 0)
-                    chg = s.get("change_pct")
-                    if not code or px < float(cfg["min_price"]) or chg is None:
-                        continue
-                    if not (float(cfg["prefilter_chg_min"]) <= float(chg) <= float(cfg["prefilter_chg_max"])):
-                        continue
-                    val = float(s.get("value") or (px * float(s.get("volume") or 0)))
-                    if val < min_val:
-                        continue
-                    pre.append({
-                        "code": code,
-                        "name": str(s.get("name") or code),
-                        "price": int(px),
-                        "change_pct": float(chg),
-                        "value": val,
-                    })
-                pre.sort(key=lambda x: -x["value"])
-                shortlist = pre[: int(cfg["candidate_cap"])]
+                    self._record_missed(
+                        server_now, strat, code, name, cand["price"],
+                        f"최대 보유 슬롯({max_pos}종목) 도달로 매수 건너뜀", miss_kind="max_positions",
+                    )
+            else:
                 self.logger.write(
                     server_now, strat, "candidates",
                     source="api_kr_stocks", count=len(shortlist),
                     codes=[x["code"] for x in shortlist],
                     reason="갭상승 1차 후보(/api/kr-stocks 거래대금 상위)",
                 )
-                attempted = set(self.state.data["gap_attempted"].get(today, []))
                 for cand in shortlist:
-                    if active_slots >= max_pos or self.is_halted(today):
+                    if self.is_halted(today):
                         break
                     code, name = cand["code"], cand["name"]
                     if code in held_codes or code in open_buy_codes or code in attempted:
+                        continue
+                    if active_slots >= max_pos:
+                        self._record_missed(
+                            server_now, strat, code, name, cand["price"],
+                            f"최대 보유 슬롯({max_pos}종목) 도달로 매수 건너뜀", miss_kind="max_positions",
+                        )
                         continue
                     # quote 호출 전 중복 보유·예산 먼저 점검 (KIS 절약)
                     owner = self._code_owner(code, st)
@@ -1345,19 +1887,22 @@ class PaperBot:
                     binfo = self._strategy_budget_info(strat, st)
                     budget = min(binfo["budget_cap"] * float(cfg["slot_fraction"]), binfo["effective_buy_limit"])
                     if binfo["effective_buy_limit"] < int(cfg["min_price"]):
+                        msg = f"전략 예산 초과 방지(쓴 돈 {binfo['spent']:,.0f}원 / 한도 {binfo['budget_cap']:,.0f}원, 남은 예산 {binfo['remaining']:,.0f}원)"
                         self.logger.write(
                             server_now, strat, "skip", code=code, name=name, side="buy",
                             spent=round(binfo["spent"]), budget_cap=round(binfo["budget_cap"]),
-                            remaining=round(binfo["remaining"]),
-                            reason=f"전략 예산 초과 방지(쓴 돈 {binfo['spent']:,.0f}원 / 한도 {binfo['budget_cap']:,.0f}원, 남은 예산 {binfo['remaining']:,.0f}원)",
+                            remaining=round(binfo["remaining"]), reason=msg,
                         )
-                        break
+                        self._record_missed(server_now, strat, code, name, cand["price"], msg, miss_kind="budget")
+                        continue
                     if self._calc_buy_qty(budget, "limit", cand["price"], cand["price"]) <= 0:
-                        self._skip_once(server_now, strat, code, "slot",
+                        msg = f"종목당 한도(약 {budget:,.0f}원)보다 1주 가격({cand['price']:,}원)이 비싸 매수 생략 — 오늘은 이 종목 다시 기록 안 함"
+                        self._skip_once(
+                            server_now, strat, code, "slot",
                             name=name, side="buy", spent=round(binfo["spent"]), budget_cap=round(binfo["budget_cap"]),
-                            remaining=round(binfo["remaining"]), slot_budget=round(budget),
-                            reason=f"종목당 한도(약 {budget:,.0f}원)보다 1주 가격({cand['price']:,}원)이 비싸 매수 생략 — 오늘은 이 종목 다시 기록 안 함",
+                            remaining=round(binfo["remaining"]), slot_budget=round(budget), reason=msg,
                         )
+                        self._record_missed(server_now, strat, code, name, cand["price"], msg, miss_kind="budget")
                         continue
                     if not self.client.can_quote(code):
                         self.logger.write(
@@ -1380,7 +1925,6 @@ class PaperBot:
                         continue
                     gap_pct = (op / prev_c - 1.0) * 100.0
                     if not (float(cfg["gap_min_pct"]) <= gap_pct <= float(cfg["gap_max_pct"])):
-                        # 시가 갭 조건 미달 종목은 오늘 다시 quote하지 않도록 기록
                         attempted.add(code)
                         self.state.data["gap_attempted"][today] = sorted(attempted)
                         self.logger.write(
@@ -1418,36 +1962,13 @@ class PaperBot:
             for o in [x for x in self._strategy_open_orders(strat, st) if x.get("side") == "buy"]:
                 _ok, st = self._cancel_order(strat, st, server_now, o, f"진입 시간({cfg['entry_end']}) 종료로 미체결 매수 취소")
 
-        # ③ 정규장 보유 종목 손절 감시 (-2%): 평소엔 last / kr_stocks로 감시, 손절 근접 시만 quote
+        # ③ 정규장 보유 종목 익절(+4% 지정가) + 손절(-2% 시장가) 감시
         if parse_hm("09:00") <= hm < parse_hm(cfg["flatten_start"]):
-            for pos in positions:
-                if self.is_halted(today):
-                    break
-                code, name, avg = pos["code"], pos["name"], float(pos["avg"])
-                est_last = int(pos.get("last") or (kr_by_code.get(code) or {}).get("price") or 0)
-                if est_last <= 0 or avg <= 0:
-                    continue
-                if ((est_last / avg - 1.0) * 100.0) > float(cfg["stop_loss_pct"]) + 0.3:
-                    continue
-                q = self._safe_quote(strat, server_now, code, name=name, session="regular")
-                if not q:
-                    continue
-                pr = q.get("price") or {}
-                tr = q.get("trade") or {}
-                last = int(tr.get("price") or pr.get("price") or 0)
-                if last <= 0:
-                    continue
-                chg_from_avg = (last / avg - 1.0) * 100.0
-                if chg_from_avg <= float(cfg["stop_loss_pct"]):
-                    for o in [x for x in self._strategy_open_orders(strat, st) if x.get("code") == code and x.get("side") == "sell"]:
-                        _ok, st = self._cancel_order(strat, st, server_now, o, "손절 실행 전 기존 매도 취소")
-                    refreshed = next((p for p in self._strategy_positions(strat, st) if p["code"] == code), pos)
-                    sqty = int(refreshed.get("sellable") or 0)
-                    _ok, st = self._submit_order(
-                        strat, st, server_now, code, name, "sell", "market", None, sqty, "regular",
-                        f"당일 손절 도달(평단 {avg:,.0f}원 대비 {chg_from_avg:.2f}% ≤ {cfg['stop_loss_pct']}%)",
-                        ref_quote=q, ref_price_hint=last,
-                    )
+            st = self._monitor_tp_sl_regular(
+                strat, st, server_now, kr_by_code,
+                take_profit_pct=float(cfg["take_profit_pct"]),
+                stop_loss_pct=float(cfg["stop_loss_pct"]),
+            )
 
         # ④ 15:10~15:19: 이 전략의 미체결 전부 취소 + 이 전략 보유 잔고 시장가 전량 정리
         if parse_hm(cfg["flatten_start"]) <= hm < parse_hm("15:20"):
@@ -1467,7 +1988,7 @@ class PaperBot:
                 )
         return st
 
-    # ── 전략 3: close_to_open (15:15~15:19 선별 → 15:20 종가 매수 → 다음 날 시가 매도) ─
+    # ── 전략 3: close_to_open (15:20 종가 매수 → 다음 날 넥스트 -2% 손절 / 시가 매도) ─
     def _select_close_candidates(self, server_now: datetime, kr_rows: list[dict]) -> list[dict]:
         cfg = CONFIG["close_to_open"]
         cands = []
@@ -1509,9 +2030,17 @@ class PaperBot:
         held_codes = {p["code"] for p in positions}
         open_buy_codes = {o["code"] for o in open_orders if o.get("side") == "buy"}
 
+        # ①-0: 다음 날 08:00~08:50 넥스트 프리마켓 -2% 손절 (넥스트 종목만)
+        if parse_hm(cfg["nxt_pre_start"]) <= hm < parse_hm(cfg["nxt_pre_end"]):
+            st = self._monitor_nxt_pre_exits(
+                strat, st, server_now,
+                stop_loss_pct=float(cfg["nxt_stop_loss_pct"]),
+                take_profit_pct=None,
+            )
+
         # ① 다음 날 시가 동시호가 매도 (08:40~08:59)
         if parse_hm(cfg["sell_start"]) <= hm <= parse_hm(cfg["sell_end"]):
-            for pos in positions:
+            for pos in self._strategy_positions(strat, st):
                 if self.is_halted(today):
                     break
                 code, name = pos["code"], pos["name"]
@@ -1531,7 +2060,7 @@ class PaperBot:
 
         # ①-보조: 09:00~09:10 시가 미청산 잔고 정규장 시장가 정리
         if parse_hm("09:00") <= hm <= parse_hm(cfg["fallback_sell_end"]):
-            for pos in positions:
+            for pos in self._strategy_positions(strat, st):
                 if self.is_halted(today):
                     break
                 code, name = pos["code"], pos["name"]
@@ -1563,10 +2092,14 @@ class PaperBot:
                 active_slots = len(held_codes | open_buy_codes)
                 max_pos = int(cfg["max_positions"])
                 for cand in selected:
-                    if active_slots >= max_pos:
-                        break
                     code, name = cand["code"], cand["name"]
                     if code in held_codes or code in open_buy_codes:
+                        continue
+                    if active_slots >= max_pos:
+                        self._record_missed(
+                            server_now, strat, code, name, cand["price"],
+                            f"최대 보유 슬롯({max_pos}종목) 도달로 매수 건너뜀", miss_kind="max_positions",
+                        )
                         continue
                     binfo = self._strategy_budget_info(strat, st)
                     budget = min(binfo["budget_cap"] * float(cfg["slot_fraction"]), binfo["effective_buy_limit"])
@@ -1583,15 +2116,33 @@ class PaperBot:
         if parse_hm(cfg["buy_start"]) <= hm <= parse_hm(cfg["buy_end"]):
             active_slots = len(held_codes | open_buy_codes)
             max_pos = int(cfg["max_positions"])
-            if active_slots < max_pos:
-                selected = self.state.data["selected_close"].get(today) or self._select_close_candidates(server_now, kr_rows)
-                self.state.data["selected_close"][today] = selected
-                attempted = set(self.state.data["close_attempted"].get(today, []))
+            selected = self.state.data["selected_close"].get(today) or self._select_close_candidates(server_now, kr_rows)
+            self.state.data["selected_close"][today] = selected
+            attempted = set(self.state.data["close_attempted"].get(today, []))
+
+            if active_slots >= max_pos:
                 for cand in selected:
-                    if active_slots >= max_pos or self.is_halted(today):
+                    code, name = cand["code"], cand["name"]
+                    if code in held_codes or code in open_buy_codes or code in attempted:
+                        continue
+                    self._record_missed(
+                        server_now, strat, code, name, cand.get("price"),
+                        f"최대 보유 슬롯({max_pos}종목) 도달로 매수 건너뜀", miss_kind="max_positions",
+                    )
+            else:
+                for cand in selected:
+                    if self.is_halted(today):
                         break
                     code, name = cand["code"], cand["name"]
                     if code in held_codes or code in open_buy_codes or code in attempted:
+                        continue
+                    kr_row = kr_by_code.get(code)
+                    kr_px = int((kr_row or {}).get("price") or cand.get("price") or 0)
+                    if active_slots >= max_pos:
+                        self._record_missed(
+                            server_now, strat, code, name, kr_px,
+                            f"최대 보유 슬롯({max_pos}종목) 도달로 매수 건너뜀", miss_kind="max_positions",
+                        )
                         continue
                     owner = self._code_owner(code, st)
                     if owner is not None and owner != strat:
@@ -1600,9 +2151,6 @@ class PaperBot:
                             reason=f"다른 전략({owner})이 보유·미체결 중인 종목 — 중복 진입 금지",
                         )
                         continue
-                    # /api/kr-stocks 최신 등락률·가격으로 1차 사전 검증 (quote 전)
-                    kr_row = kr_by_code.get(code)
-                    kr_px = int((kr_row or {}).get("price") or cand.get("price") or 0)
                     kr_chg = (kr_row or {}).get("change_pct")
                     if kr_chg is not None and not (float(cfg["chg_min_pct"]) <= float(kr_chg) <= float(cfg["chg_max_pct"])):
                         self.logger.write(
@@ -1613,11 +2161,13 @@ class PaperBot:
                     binfo = self._strategy_budget_info(strat, st)
                     budget = min(binfo["budget_cap"] * float(cfg["slot_fraction"]), binfo["effective_buy_limit"])
                     if kr_px > 0 and self._calc_buy_qty(budget, "market", None, kr_px) <= 0:
-                        self._skip_once(server_now, strat, code, "slot",
+                        msg = f"종목당 한도(약 {budget:,.0f}원)보다 1주 가격({kr_px:,}원)이 비싸 매수 생략 — 오늘은 이 종목 다시 기록 안 함"
+                        self._skip_once(
+                            server_now, strat, code, "slot",
                             name=name, side="buy", spent=round(binfo["spent"]), budget_cap=round(binfo["budget_cap"]),
-                            remaining=round(binfo["remaining"]), slot_budget=round(budget),
-                            reason=f"종목당 한도(약 {budget:,.0f}원)보다 1주 가격({kr_px:,}원)이 비싸 매수 생략 — 오늘은 이 종목 다시 기록 안 함",
+                            remaining=round(binfo["remaining"]), slot_budget=round(budget), reason=msg,
                         )
+                        self._record_missed(server_now, strat, code, name, kr_px, msg, miss_kind="budget")
                         continue
                     if not self.client.can_quote(code):
                         self.logger.write(
@@ -1655,7 +2205,970 @@ class PaperBot:
                         open_buy_codes.add(code)
         return st
 
+    # ── 전략 4: leader_open (전날 주도주 선별 → 다음 날 시가 매수, +4%/-2%/15:10 정리) ─
+    def _select_leader_candidates(self, server_now: datetime, kr_rows: list[dict]) -> list[dict]:
+        """전날 장 마감 기준 거래대금 상위 30 보통주 중 +5% 이상·+29% 미만·1,000원 이상."""
+        cfg = CONFIG["leader_open"]
+        today = server_now.strftime("%Y-%m-%d")
+        pool = []
+        for s in kr_rows:
+            if not is_common_stock(s):
+                continue
+            code = str(s.get("code") or "").strip()
+            px = float(s.get("price") or 0)
+            chg = s.get("change_pct")
+            if px < float(cfg["min_price"]) or chg is None:
+                continue
+            val = float(s.get("value") or (px * float(s.get("volume") or 0)))
+            if val <= 0:
+                continue
+            pool.append({
+                "code": code,
+                "name": str(s.get("name") or code),
+                "price": int(px),
+                "change_pct": float(chg),
+                "value": val,
+                "day": today,
+            })
+        pool.sort(key=lambda x: -x["value"])
+        top30 = pool[: int(cfg["top_value_rank"])]
+        out = [
+            x for x in top30
+            if float(cfg["chg_min_pct"]) <= x["change_pct"] < float(cfg["chg_max_pct"])
+        ]
+        self.logger.write(
+            server_now, "leader_open", "candidates",
+            source="api_kr_stocks", top_pool=len(top30), count=len(out),
+            codes=[x["code"] for x in out],
+            reason=f"전날 주도주 선별(거래대금 상위 {cfg['top_value_rank']} 보통주 중 +{cfg['chg_min_pct']}%~<{cfg['chg_max_pct']}%)",
+        )
+        return out
+
+    def _run_leader_open(self, st: dict, server_now: datetime, kr_rows: list[dict], kr_by_code: dict[str, dict]) -> dict:
+        strat = "leader_open"
+        cfg = CONFIG[strat]
+        today = server_now.strftime("%Y-%m-%d")
+        hm = server_now.hour * 60 + server_now.minute
+        open_orders = self._strategy_open_orders(strat, st)
+        positions = self._strategy_positions(strat, st)
+        held_codes = {p["code"] for p in positions}
+        open_buy_codes = {o["code"] for o in open_orders if o.get("side") == "buy"}
+
+        # ① 다음 거래일 08:40~08:59 시가 동시호가 매수 (전날 저장된 주도주 상위 5종목)
+        if parse_hm(cfg["entry_start"]) <= hm <= parse_hm(cfg["entry_end"]):
+            saved = self.state.data["selected_leader"]
+            prev_days = sorted(d for d in saved.keys() if d < today)
+            cands = saved.get(prev_days[-1], []) if prev_days else []
+            if not prev_days:
+                self._skip_once(
+                    server_now, strat, "*", "no_prev_leader",
+                    reason="전날(15:31~20:00) 저장된 주도주 후보가 없어 오늘 시가 매수 생략",
+                )
+            else:
+                active_slots = len(held_codes | open_buy_codes)
+                max_pos = int(cfg["max_positions"])
+                attempted = set(self.state.data["leader_attempted"].get(today, []))
+                if active_slots >= max_pos:
+                    self.logger.write(server_now, strat, "decision", reason=f"최대 보유 슬롯({max_pos}종목) 도달 — 신규 매수 생략")
+                    for cand in cands:
+                        code, name = cand["code"], cand["name"]
+                        if code in held_codes or code in open_buy_codes or code in attempted:
+                            continue
+                        kr_px = int((kr_by_code.get(code) or {}).get("price") or cand.get("price") or 0)
+                        self._record_missed(
+                            server_now, strat, code, name, kr_px,
+                            f"최대 보유 슬롯({max_pos}종목) 도달로 매수 건너뜀", miss_kind="max_positions",
+                        )
+                else:
+                    for cand in cands:
+                        if self.is_halted(today):
+                            break
+                        code, name = cand["code"], cand["name"]
+                        if code in held_codes or code in open_buy_codes or code in attempted:
+                            continue
+                        kr_px = int((kr_by_code.get(code) or {}).get("price") or cand.get("price") or 0)
+                        if active_slots >= max_pos:
+                            self._record_missed(
+                                server_now, strat, code, name, kr_px,
+                                f"최대 보유 슬롯({max_pos}종목) 도달로 매수 건너뜀", miss_kind="max_positions",
+                            )
+                            continue
+                        owner = self._code_owner(code, st)
+                        if owner is not None and owner != strat:
+                            self.logger.write(
+                                server_now, strat, "skip", code=code, name=name, side="buy", owner=owner,
+                                reason=f"다른 전략({owner})이 보유·미체결 중인 종목 — 중복 진입 금지",
+                            )
+                            continue
+                        binfo = self._strategy_budget_info(strat, st)
+                        budget = min(binfo["budget_cap"] * float(cfg["slot_fraction"]), binfo["effective_buy_limit"])
+                        if binfo["effective_buy_limit"] < int(cfg["min_price"]):
+                            msg = f"전략 예산 초과 방지(쓴 돈 {binfo['spent']:,.0f}원 / 한도 {binfo['budget_cap']:,.0f}원, 남은 예산 {binfo['remaining']:,.0f}원)"
+                            self.logger.write(server_now, strat, "skip", code=code, name=name, side="buy", reason=msg)
+                            self._record_missed(server_now, strat, code, name, kr_px, msg, miss_kind="budget")
+                            continue
+                        if kr_px > 0 and self._calc_buy_qty(budget, "market", None, kr_px) <= 0:
+                            msg = f"종목당 한도(약 {budget:,.0f}원)보다 1주 가격({kr_px:,}원)이 비싸 매수 생략"
+                            self._skip_once(server_now, strat, code, "slot", name=name, side="buy", reason=msg)
+                            self._record_missed(server_now, strat, code, name, kr_px, msg, miss_kind="budget")
+                            continue
+                        if not self.client.can_quote(code):
+                            self.logger.write(
+                                server_now, strat, "decision", code=code, name=name,
+                                reason=f"동시 quote 상한({CONFIG['max_concurrent_quotes']}종목) 도달 — 나머지 후보 다음 주기로 이월",
+                            )
+                            break
+                        q = self._safe_quote(strat, server_now, code, name=name, session="auc_open")
+                        if not q:
+                            continue
+                        pr = q.get("price") or {}
+                        ref_px = int(pr.get("price") or pr.get("prev_close") or kr_px or 0)
+                        if ref_px < int(cfg["min_price"]):
+                            self.logger.write(server_now, strat, "skip", code=code, name=name, reason=f"기준가({ref_px}원) 최소가 미만")
+                            continue
+                        binfo = self._strategy_budget_info(strat, st)
+                        budget = min(binfo["budget_cap"] * float(cfg["slot_fraction"]), binfo["effective_buy_limit"])
+                        qty = self._calc_buy_qty(budget, "market", None, ref_px)
+                        reason = f"전날({prev_days[-1]}) 주도주(+{cand['change_pct']:.2f}%, 거래대금 상위 {cfg['top_value_rank']}) → 시가 동시호가 매수"
+                        ok, st = self._submit_order(
+                            strat, st, server_now, code, name, "buy", "market", None, qty, "auc_open", reason,
+                            ref_quote=q, ref_price_hint=ref_px,
+                        )
+                        if ok:
+                            attempted.add(code)
+                            self.state.data["leader_attempted"][today] = sorted(attempted)
+                            active_slots += 1
+                            open_buy_codes.add(code)
+
+        # ② 정규장(09:00~15:09): +4% 지정가 익절 / -2% 시장가 손절
+        if parse_hm("09:00") <= hm < parse_hm(cfg["flatten_start"]):
+            st = self._monitor_tp_sl_regular(
+                strat, st, server_now, kr_by_code,
+                take_profit_pct=float(cfg["take_profit_pct"]),
+                stop_loss_pct=float(cfg["stop_loss_pct"]),
+            )
+
+        # ③ 15:10~15:19: 미체결 취소 + 보유 잔고 시장가 전량 정리
+        if parse_hm(cfg["flatten_start"]) <= hm < parse_hm("15:20"):
+            for o in self._strategy_open_orders(strat, st):
+                _ok, st = self._cancel_order(strat, st, server_now, o, f"{cfg['flatten_deadline']} 전 당일 정리: 미체결 취소")
+            for pos in self._strategy_positions(strat, st):
+                if self.is_halted(today):
+                    break
+                code, name = pos["code"], pos["name"]
+                sqty = int(pos.get("sellable") or 0)
+                if sqty <= 0:
+                    continue
+                q = self._safe_quote(strat, server_now, code, name=name, session="regular")
+                _ok, st = self._submit_order(
+                    strat, st, server_now, code, name, "sell", "market", None, sqty, "regular",
+                    f"당일 {cfg['flatten_deadline']} 전 일괄 정리", ref_quote=q,
+                )
+
+        # ④ 15:31~20:00 사이 하루 한 번 전날 주도주 후보 저장 (다음 거래일 시가 매수용)
+        if parse_hm(cfg["scan_start"]) <= hm <= parse_hm(cfg["scan_end"]):
+            if today not in self.state.data["selected_leader"]:
+                selected = self._select_leader_candidates(server_now, kr_rows)
+                self.state.data["selected_leader"][today] = selected
+                self.logger.write(
+                    server_now, strat, "decision",
+                    day=today, count=len(selected),
+                    codes=[x["code"] for x in selected[: int(cfg["max_positions"])]],
+                    reason="15:31~20:00 전날 주도주 후보 저장 완료 — 다음 거래일 08:40 시가 동시호가 대기",
+                )
+        return st
+
+    # ── 전략 5: flow_evening (18:00~19:00 수급 상위 → 19:00~20:00 애프터 지정가 → 다음 날 아침 매도) ─
+    def _select_flow_candidates(self, server_now: datetime, kr_rows: list[dict]) -> list[dict]:
+        """거래대금 상위 40 보통주에 대해 /api/kr-flow/<code> (보조 /api/kr-investor/<code>) 조회 →
+        기관 + 외국인 + 프로그램 순매수 금액 합계 상위 순으로 선별."""
+        cfg = CONFIG["flow_evening"]
+        today = server_now.strftime("%Y-%m-%d")
+
+        pool = []
+        for s in kr_rows:
+            if not is_common_stock(s):
+                continue
+            code = str(s.get("code") or "").strip()
+            px = float(s.get("price") or 0)
+            if px < float(cfg["min_price"]):
+                continue
+            val = float(s.get("value") or (px * float(s.get("volume") or 0)))
+            if val <= 0:
+                continue
+            pool.append({
+                "code": code,
+                "name": str(s.get("name") or code),
+                "price": int(px),
+                "value": val,
+            })
+        pool.sort(key=lambda x: -x["value"])
+        top_pool = pool[: int(cfg["top_value_pool"])]
+
+        scored = []
+        prog_ok_cnt = 0
+        flow_sources: set[str] = set()
+        for item in top_pool:
+            code, name, px = item["code"], item["name"], item["price"]
+            fl, fl_src = self.client.get_kr_flow(code)
+            inst_amt = 0
+            frg_amt = 0
+            prog_amt = 0
+            has_prog = False
+            inv_day = ""
+            inv_src = ""
+
+            if fl:
+                flow_sources.add(f"kr_flow:{fl_src}")
+                prog = fl.get("program")
+                if isinstance(prog, dict) and prog.get("amt") is not None:
+                    prog_amt = int(prog["amt"])
+                    has_prog = True
+                    prog_ok_cnt += 1
+                conf = fl.get("confirmed") or {}
+                c_row = conf.get("today") or conf.get("prev")
+                if isinstance(c_row, dict):
+                    inv_day = str(c_row.get("day") or "")
+                    frg_d = c_row.get("frg") or {}
+                    inst_d = c_row.get("inst") or {}
+                    if frg_d.get("net_amt") is not None or inst_d.get("net_amt") is not None:
+                        frg_amt = int(frg_d.get("net_amt") or 0)
+                        inst_amt = int(inst_d.get("net_amt") or 0)
+                        inv_src = f"kr_flow_confirmed({inv_day})"
+                    else:
+                        frg_amt = int(frg_d.get("net") or 0) * px
+                        inst_amt = int(inst_d.get("net") or 0) * px
+                        inv_src = f"kr_flow_qty_est({inv_day})"
+
+            # confirmed가 없거나 오늘치가 아니면 /api/kr-investor/<code>(네이버 5일, KIS 0건)로 보완
+            if not inv_src or (inv_day and inv_day < today):
+                inv_rows, inv_host = self.client.get_kr_investor(code)
+                if inv_rows:
+                    r0 = inv_rows[0]
+                    r0_day = norm_ymd(r0.get("date"))
+                    if (not inv_src) or (r0_day == today and inv_day < today):
+                        frg_amt = int(r0.get("foreign") or 0) * px
+                        inst_amt = int(r0.get("institution") or 0) * px
+                        inv_day = r0_day
+                        inv_src = f"kr_investor:{inv_host}({r0_day})"
+                        flow_sources.add(f"kr_investor:{inv_host}")
+
+            if not inv_src and not has_prog:
+                continue
+            total_amt = inst_amt + frg_amt + prog_amt
+            if total_amt <= 0:
+                continue
+            scored.append({
+                "code": code,
+                "name": name,
+                "price": px,
+                "value": item["value"],
+                "inst_amt": inst_amt,
+                "frg_amt": frg_amt,
+                "prog_amt": prog_amt,
+                "total_amt": total_amt,
+                "has_program": has_prog,
+                "inv_day": inv_day,
+                "inv_src": inv_src,
+                "day": today,
+            })
+
+        scored.sort(key=lambda x: (-x["total_amt"], -x["value"]))
+        out = scored[: int(cfg["candidate_cap"])]
+        self.logger.write(
+            server_now, "flow_evening", "candidates",
+            source=",".join(sorted(flow_sources)) or "none",
+            pool_size=len(top_pool),
+            program_available=prog_ok_cnt,
+            count=len(out),
+            codes=[x["code"] for x in out[: int(cfg["max_positions"])]],
+            top5=[
+                {
+                    "code": x["code"], "name": x["name"], "total_amt": x["total_amt"],
+                    "inst_amt": x["inst_amt"], "frg_amt": x["frg_amt"], "prog_amt": x["prog_amt"],
+                    "inv_day": x["inv_day"], "has_program": x["has_program"],
+                }
+                for x in out[: int(cfg["max_positions"])]
+            ],
+            reason=f"저녁 수급 후보 선정(거래대금 상위 {len(top_pool)} 보통주 중 기관+외국인+프로그램 순매수 금액 상위, 프로그램 확보 {prog_ok_cnt}종목)",
+        )
+        return out
+
+    def _run_flow_evening(self, st: dict, server_now: datetime, kr_rows: list[dict], kr_by_code: dict[str, dict]) -> dict:
+        strat = "flow_evening"
+        cfg = CONFIG[strat]
+        today = server_now.strftime("%Y-%m-%d")
+        hm = server_now.hour * 60 + server_now.minute
+        open_orders = self._strategy_open_orders(strat, st)
+        positions = self._strategy_positions(strat, st)
+        held_codes = {p["code"] for p in positions}
+        open_buy_codes = {o["code"] for o in open_orders if o.get("side") == "buy"}
+
+        # ① 다음 날 08:00~08:50 넥스트 프리마켓: +3% 지정가 익절 / -1.5% 시장가 손절 (넥스트 종목만)
+        if parse_hm(cfg["nxt_pre_start"]) <= hm < parse_hm(cfg["nxt_pre_end"]):
+            st = self._monitor_nxt_pre_exits(
+                strat, st, server_now,
+                stop_loss_pct=float(cfg["nxt_stop_loss_pct"]),
+                take_profit_pct=float(cfg["nxt_take_profit_pct"]),
+            )
+
+        # ② 다음 날 08:40~08:59 시가 동시호가 매도 (남은 종목)
+        if parse_hm(cfg["sell_start"]) <= hm <= parse_hm(cfg["sell_end"]):
+            # 08:50 이후 아직 미체결로 남은 nxt_pre 매도 주문이 있으면 정리 후 시가 동시호가 전환
+            if hm >= parse_hm(cfg["nxt_pre_end"]):
+                for o in [x for x in self._strategy_open_orders(strat, st) if x.get("side") == "sell" and x.get("session") == "nxt_pre"]:
+                    _ok, st = self._cancel_order(strat, st, server_now, o, "넥스트 프리마켓 종료 — 시가 동시호가 매도 전환")
+            for pos in self._strategy_positions(strat, st):
+                if self.is_halted(today):
+                    break
+                code, name = pos["code"], pos["name"]
+                entry_day = pos.get("entry_day") or ""
+                if entry_day == today:
+                    continue
+                if any(o.get("code") == code and o.get("side") == "sell" for o in self._strategy_open_orders(strat, st)):
+                    continue
+                sqty = int(pos.get("sellable") or 0)
+                if sqty <= 0:
+                    continue
+                q = self._safe_quote(strat, server_now, code, name=name, session="auc_open")
+                _ok, st = self._submit_order(
+                    strat, st, server_now, code, name, "sell", "market", None, sqty, "auc_open",
+                    f"전일({entry_day or '이전'}) 저녁 수급 매수분 → 다음 날 시가 동시호가 매도", ref_quote=q,
+                )
+
+        # ③ 다음 날 09:00~09:10 시가 미청산 잔고 정규장 시장가 정리
+        if parse_hm("09:00") <= hm <= parse_hm(cfg["fallback_sell_end"]):
+            for pos in self._strategy_positions(strat, st):
+                if self.is_halted(today):
+                    break
+                code, name = pos["code"], pos["name"]
+                entry_day = pos.get("entry_day") or ""
+                if entry_day == today:
+                    continue
+                if any(o.get("code") == code and o.get("side") == "sell" for o in self._strategy_open_orders(strat, st)):
+                    continue
+                sqty = int(pos.get("sellable") or 0)
+                if sqty <= 0:
+                    continue
+                q = self._safe_quote(strat, server_now, code, name=name, session="regular")
+                _ok, st = self._submit_order(
+                    strat, st, server_now, code, name, "sell", "market", None, sqty, "regular",
+                    f"전일({entry_day or '이전'}) 저녁 수급 잔고 시가 미청산 → 정규장 초반 시장가 정리", ref_quote=q,
+                )
+
+        # ④ 18:00~19:00 하루 한 번 저녁 수급 후보 선정
+        if parse_hm(cfg["scan_start"]) <= hm < parse_hm(cfg["scan_end"]):
+            if today not in self.state.data["selected_flow"]:
+                selected = self._select_flow_candidates(server_now, kr_rows)
+                self.state.data["selected_flow"][today] = selected
+                self.logger.write(
+                    server_now, strat, "decision",
+                    day=today, count=len(selected),
+                    codes=[x["code"] for x in selected[: int(cfg["max_positions"])]],
+                    reason="18:00~19:00 저녁 수급 후보 선정 완료 — 19:00 애프터마켓 지정가 매수 대기",
+                )
+
+        # ⑤ 19:00~19:59 애프터마켓 지정가(현재가) 매수 + 19:55 미체결 1회 가격 정정
+        if parse_hm(cfg["buy_start"]) <= hm <= parse_hm(cfg["buy_end"]):
+            selected = self.state.data["selected_flow"].get(today)
+            if selected is None:
+                # 19시 이후 처음 켜졌을 때 한 번 선정
+                selected = self._select_flow_candidates(server_now, kr_rows)
+                self.state.data["selected_flow"][today] = selected
+
+            active_slots = len(held_codes | open_buy_codes)
+            max_pos = int(cfg["max_positions"])
+            attempted = set(self.state.data["flow_attempted"].get(today, []))
+
+            if active_slots >= max_pos:
+                for cand in selected:
+                    code, name = cand["code"], cand["name"]
+                    if code in held_codes or code in open_buy_codes or code in attempted:
+                        continue
+                    kr_px = int((kr_by_code.get(code) or {}).get("price") or cand.get("price") or 0)
+                    self._record_missed(
+                        server_now, strat, code, name, kr_px,
+                        f"최대 보유 슬롯({max_pos}종목) 도달로 매수 건너뜀", miss_kind="max_positions",
+                    )
+            else:
+                for cand in selected:
+                    if self.is_halted(today):
+                        break
+                    code, name = cand["code"], cand["name"]
+                    if code in held_codes or code in open_buy_codes or code in attempted:
+                        continue
+                    kr_px = int((kr_by_code.get(code) or {}).get("price") or cand.get("price") or 0)
+                    if active_slots >= max_pos:
+                        self._record_missed(
+                            server_now, strat, code, name, kr_px,
+                            f"최대 보유 슬롯({max_pos}종목) 도달로 매수 건너뜀", miss_kind="max_positions",
+                        )
+                        continue
+                    owner = self._code_owner(code, st)
+                    if owner is not None and owner != strat:
+                        self.logger.write(
+                            server_now, strat, "skip", code=code, name=name, side="buy", owner=owner,
+                            reason=f"다른 전략({owner})이 보유·미체결 중인 종목 — 중복 진입 금지",
+                        )
+                        continue
+                    binfo = self._strategy_budget_info(strat, st)
+                    budget = min(binfo["budget_cap"] * float(cfg["slot_fraction"]), binfo["effective_buy_limit"])
+                    if binfo["effective_buy_limit"] < int(cfg["min_price"]):
+                        msg = f"전략 예산 초과 방지(쓴 돈 {binfo['spent']:,.0f}원 / 한도 {binfo['budget_cap']:,.0f}원, 남은 예산 {binfo['remaining']:,.0f}원)"
+                        self.logger.write(server_now, strat, "skip", code=code, name=name, side="buy", reason=msg)
+                        self._record_missed(server_now, strat, code, name, kr_px, msg, miss_kind="budget")
+                        continue
+                    if kr_px > 0 and self._calc_buy_qty(budget, "limit", kr_px, kr_px) <= 0:
+                        msg = f"종목당 한도(약 {budget:,.0f}원)보다 1주 가격({kr_px:,}원)이 비싸 매수 생략"
+                        self._skip_once(server_now, strat, code, "slot", name=name, side="buy", reason=msg)
+                        self._record_missed(server_now, strat, code, name, kr_px, msg, miss_kind="budget")
+                        continue
+                    if not self.client.can_quote(code):
+                        self.logger.write(
+                            server_now, strat, "decision", code=code, name=name,
+                            reason=f"동시 quote 상한({CONFIG['max_concurrent_quotes']}종목) 도달 — 나머지 후보 다음 주기로 이월",
+                        )
+                        break
+
+                    q = self._safe_quote(strat, server_now, code, name=name, session="after")
+                    if not q:
+                        continue
+                    pr = q.get("price") or {}
+                    tr = q.get("trade") or {}
+                    bk = q.get("book") or {}
+                    asks = bk.get("asks") or []
+                    ask1 = int(asks[0][0]) if asks and asks[0] else 0
+                    lower = int(pr.get("lower") or 0) or None
+                    upper = int(pr.get("upper") or 0) or None
+                    cur_px = int(tr.get("price") or pr.get("price") or ask1 or kr_px or 0)
+                    if cur_px < int(cfg["min_price"]):
+                        self.logger.write(server_now, strat, "skip", code=code, name=name, reason=f"애프터 현재가({cur_px}원) 최소가 미만")
+                        continue
+                    lim_px = round_tick(cur_px, mode="nearest", lower=lower, upper=upper)
+                    binfo = self._strategy_budget_info(strat, st)
+                    budget = min(binfo["budget_cap"] * float(cfg["slot_fraction"]), binfo["effective_buy_limit"])
+                    qty = self._calc_buy_qty(budget, "limit", lim_px, cur_px)
+                    tot_eok = cand["total_amt"] / 1e8
+                    reason = f"저녁 수급 합계 +{tot_eok:.1f}억 원(기관+외국인{'+프로그램' if cand.get('has_program') else ''}) → 애프터마켓 지정가({lim_px:,}원) 매수"
+                    ok, st = self._submit_order(
+                        strat, st, server_now, code, name, "buy", "limit", lim_px, qty, "after", reason,
+                        ref_quote=q, ref_price_hint=cur_px,
+                    )
+                    if ok:
+                        attempted.add(code)
+                        self.state.data["flow_attempted"][today] = sorted(attempted)
+                        active_slots += 1
+                        open_buy_codes.add(code)
+
+            # 19:55~19:59 미체결 매수 주문 1회 가격 정정(취소 → 현재가/최우선 매도호가 지정가 재주문)
+            if hm >= parse_hm(cfg["reprice_hm"]):
+                repriced = set(self.state.data["flow_repriced"].get(today, []))
+                for o in [x for x in self._strategy_open_orders(strat, st) if x.get("side") == "buy"]:
+                    if self.is_halted(today):
+                        break
+                    code = str(o.get("code") or "")
+                    name = str(o.get("name") or code)
+                    if not code or code in repriced:
+                        continue
+                    rem_qty = max(0, int(o.get("qty") or 0) - int(o.get("filled") or 0))
+                    if rem_qty <= 0:
+                        continue
+                    if not self.client.can_quote(code):
+                        break
+                    q = self._safe_quote(strat, server_now, code, name=name, session="after")
+                    if not q:
+                        continue
+                    pr = q.get("price") or {}
+                    tr = q.get("trade") or {}
+                    bk = q.get("book") or {}
+                    asks = bk.get("asks") or []
+                    ask1 = int(asks[0][0]) if asks and asks[0] else 0
+                    lower = int(pr.get("lower") or 0) or None
+                    upper = int(pr.get("upper") or 0) or None
+                    new_raw = ask1 or int(tr.get("price") or pr.get("price") or 0)
+                    if new_raw <= 0:
+                        continue
+                    new_lim = round_tick(new_raw, mode="nearest", lower=lower, upper=upper)
+                    old_lim = int(o.get("price") or 0)
+                    if new_lim == old_lim:
+                        repriced.add(code)
+                        self.state.data["flow_repriced"][today] = sorted(repriced)
+                        continue
+                    cok, st = self._cancel_order(strat, st, server_now, o, f"19:55 애프터 미체결 가격 정정({old_lim:,}원 → {new_lim:,}원)")
+                    if cok:
+                        binfo = self._strategy_budget_info(strat, st)
+                        max_q = self._calc_buy_qty(binfo["effective_buy_limit"], "limit", new_lim, new_lim)
+                        new_qty = min(rem_qty, max_q) if max_q > 0 else 0
+                        _ok, st = self._submit_order(
+                            strat, st, server_now, code, name, "buy", "limit", new_lim, new_qty, "after",
+                            f"19:55 애프터 미체결 1회 가격 정정 재주문({old_lim:,}원 → {new_lim:,}원)",
+                            ref_quote=q, ref_price_hint=new_lim,
+                        )
+                        repriced.add(code)
+                        self.state.data["flow_repriced"][today] = sorted(repriced)
+        return st
+
+    # ── 전략 6: swing_accum (전날 스윙·스중·멀티 + 10일 수급 > 0 → 3분할 매집) ─
+    def _check_swing_10d_flow(self, code: str, server_now: datetime) -> tuple[int | None, int, str]:
+        """최근 10거래일 기관+외국인 순매수 합계 확인.
+        기존 /api/kr-investor/<code>(최근 5일)를 state.json(swing_inv_daily)에 일별 누적해 최대 10거래일 합산.
+        누적이 10일 미만인 초기에는 확보된 최근 거래일(5~9일) 합계로 근사하고, 실패 시 /api/kr-short(d5) 폴백."""
+        target_days = int(CONFIG["swing_accum"]["investor_days"])
+        store = self.state.data["swing_inv_daily"].setdefault(code, {})
+        rows, host = self.client.get_kr_investor(code)
+        for r in rows:
+            d = norm_ymd(r.get("date"))
+            if not d:
+                continue
+            store[d] = {
+                "foreign": int(r.get("foreign") or 0),
+                "institution": int(r.get("institution") or 0),
+            }
+        # 최근 20거래일만 유지
+        if len(store) > 20:
+            for old_d in sorted(store.keys())[:-20]:
+                store.pop(old_d, None)
+
+        if store:
+            recent_days = sorted(store.keys(), reverse=True)[:target_days]
+            net_sum = sum(int(store[d]["foreign"]) + int(store[d]["institution"]) for d in recent_days)
+            n_days = len(recent_days)
+            note = f"kr_investor:{host}({n_days}일누적" + ("" if n_days >= target_days else f"/목표{target_days}일") + ")"
+            return net_sum, n_days, note
+
+        sh, sh_host = self.client.get_kr_short(code)
+        if sh and isinstance(sh.get("investor"), dict):
+            inv = sh["investor"]
+            d5 = inv.get("d5") or {}
+            if d5:
+                net5 = int(d5.get("frg") or 0) + int(d5.get("inst") or 0)
+                return net5, 5, f"kr_short_d5:{sh_host}(API 10일 미제공)"
+        return None, 0, "none"
+
+    def _compute_ma_for_code(
+        self, code: str, kr_by_code: dict[str, dict], cutoff_day: str | None = None
+    ) -> dict | None:
+        """일봉 차트(/api/chart/<ticker>)로 종가·20일선·60일선 계산. cutoff_day 지정 시 그 날짜 이하 봉만 사용."""
+        cfg = CONFIG["swing_accum"]
+        ticker = ticker_for_code(code, kr_by_code)
+        bars = self.client.get_chart_daily(ticker, period="6mo")
+        if not bars:
+            return None
+        by_day: dict[str, float] = {}
+        for b in bars:
+            d = norm_ymd(b.get("time") or b.get("date"))
+            c = b.get("close")
+            if not d or c is None or float(c) <= 0:
+                continue
+            if cutoff_day and d > cutoff_day:
+                continue
+            by_day[d] = float(c)
+        if not by_day:
+            return None
+        days_sorted = sorted(by_day.keys())
+        closes = [by_day[d] for d in days_sorted]
+        n_s = int(cfg["ma_short"])
+        n_l = int(cfg["ma_long"])
+        ma20 = sum(closes[-n_s:]) / n_s if len(closes) >= n_s else None
+        ma60 = sum(closes[-n_l:]) / n_l if len(closes) >= n_l else None
+        return {
+            "ticker": ticker,
+            "day": days_sorted[-1],
+            "close": round(closes[-1], 2),
+            "ma20": round(ma20, 2) if ma20 is not None else None,
+            "ma60": round(ma60, 2) if ma60 is not None else None,
+            "bars": len(closes),
+        }
+
+    def _evaluate_swing_eod(
+        self, st: dict, server_now: datetime, kr_by_code: dict[str, dict], extra_codes: list[str] | None = None
+    ) -> dict[str, dict]:
+        """장 마감 뒤(15:31~20:00) 하루 한 번 보유·후보 종목의 20·60일선 계산 및 다음 날 시가 액션 산출."""
+        strat = "swing_accum"
+        cfg = CONFIG[strat]
+        today = server_now.strftime("%Y-%m-%d")
+        positions = self._strategy_positions(strat, st)
+        pos_by_code = {p["code"]: p for p in positions}
+
+        target_codes = list(pos_by_code.keys())
+        for c in (extra_codes or []):
+            if c not in pos_by_code and c not in target_codes:
+                target_codes.append(c)
+
+        ma_map: dict[str, dict] = {}
+        actions: dict[str, dict] = {}
+
+        for code in target_codes:
+            info = self._compute_ma_for_code(code, kr_by_code)
+            if not info:
+                continue
+            ma_map[code] = info
+            pos = pos_by_code.get(code)
+            if not pos:
+                continue
+
+            close_px = float(info["close"])
+            ma20 = info.get("ma20")
+            ma60 = info.get("ma60")
+            avg = float(pos.get("avg") or 0.0)
+            entry_day = pos.get("entry_day") or today
+            smeta = self.state.data["swing_meta"].get(code) or {}
+            tranches = int(smeta.get("tranches_filled") or 1)
+            half_done = bool(smeta.get("half_tp_done"))
+
+            # 우선순위 1: 종가 < 60일선 → 다음 날 시가 전량 손절
+            if ma60 is not None and close_px < float(ma60):
+                actions[code] = {
+                    "action": "sell_all_ma60",
+                    "close": close_px, "ma20": ma20, "ma60": ma60,
+                    "reason": f"종가({close_px:,.0f}) < 60일선({ma60:,.0f}) → 다음 날 시가 전량 손절",
+                }
+                continue
+
+            # 우선순위 2: 60거래일 기한 도래 예정(다음 거래일이 60거래일 이상)
+            if count_trading_days(entry_day, today) >= int(cfg["max_hold_trading_days"]) - 1:
+                actions[code] = {
+                    "action": "sell_all_expired",
+                    "close": close_px, "ma20": ma20, "ma60": ma60,
+                    "reason": f"보유 기한 {cfg['max_hold_trading_days']}거래일 도래(진입 {entry_day}) → 다음 날 시가 전량 정리",
+                }
+                continue
+
+            # 우선순위 3: +20% 절반 익절 완료 후 종가 < 20일선 → 다음 날 시가 잔여 전량 정리
+            if half_done and ma20 is not None and close_px < float(ma20):
+                actions[code] = {
+                    "action": "sell_all_ma20_trail",
+                    "close": close_px, "ma20": ma20, "ma60": ma60,
+                    "reason": f"+20% 절반 익절 후 종가({close_px:,.0f}) < 20일선({ma20:,.0f}) → 다음 날 시가 잔여 정리",
+                }
+                continue
+
+            # 우선순위 4: 2·3차 분할 매집 조건 (종가가 20일선의 100~102% 또는 평균 매수가 +5% 초과)
+            if tranches < int(cfg["tranches"]) and not half_done:
+                hit_reasons = []
+                if ma20 is not None and float(ma20) > 0:
+                    ratio_pct = (close_px / float(ma20)) * 100.0
+                    if float(cfg["add_ma20_min_pct"]) <= ratio_pct <= float(cfg["add_ma20_max_pct"]):
+                        hit_reasons.append(f"종가({close_px:,.0f})가 20일선({ma20:,.0f})의 {ratio_pct:.2f}%(100~102%)")
+                if avg > 0:
+                    prof_pct = (close_px / avg - 1.0) * 100.0
+                    if prof_pct > float(cfg["add_profit_min_pct"]):
+                        hit_reasons.append(f"종가({close_px:,.0f})가 평단({avg:,.0f}) 대비 +{prof_pct:.2f}% > +{cfg['add_profit_min_pct']}%")
+                if hit_reasons:
+                    actions[code] = {
+                        "action": "add_tranche",
+                        "next_tranche": tranches + 1,
+                        "close": close_px, "ma20": ma20, "ma60": ma60,
+                        "reason": f"{tranches + 1}차 추가 매수 조건 충족({' / '.join(hit_reasons)}) → 다음 날 시가 매수",
+                    }
+
+        self.state.data["swing_ma"][today] = ma_map
+        self.state.data["swing_next_actions"][today] = actions
+        self.logger.write(
+            server_now, strat, "swing_eod_ma",
+            day=today,
+            computed=len(ma_map),
+            ma_sample={k: v for k, v in list(ma_map.items())[:10]},
+            actions=actions,
+            reason=f"장 마감 일봉 20·60일선 계산 완료({len(ma_map)}종목, 다음 날 액션 {len(actions)}건)",
+        )
+        return actions
+
+    def _run_swing_accum(self, st: dict, server_now: datetime, kr_by_code: dict[str, dict]) -> dict:
+        strat = "swing_accum"
+        cfg = CONFIG[strat]
+        today = server_now.strftime("%Y-%m-%d")
+        hm = server_now.hour * 60 + server_now.minute
+        open_orders = self._strategy_open_orders(strat, st)
+        positions = self._strategy_positions(strat, st)
+        pos_by_code = {p["code"]: p for p in positions}
+        held_codes = set(pos_by_code.keys())
+        open_buy_codes = {o["code"] for o in open_orders if o.get("side") == "buy"}
+
+        # ① 08:40~08:59 시가 동시호가: (A) 전날 마감 판정 매도 → (B) 2·3차 추가 매집 → (C) 1차 신규 진입
+        if parse_hm(cfg["entry_start"]) <= hm <= parse_hm(cfg["entry_end"]):
+            saved_actions = self.state.data["swing_next_actions"]
+            prev_act_days = sorted(d for d in saved_actions.keys() if d < today)
+            prev_actions = saved_actions.get(prev_act_days[-1], {}) if prev_act_days else {}
+
+            # A. 전날 마감 판정 매도 + 60거래일 만기 매도
+            for pos in list(positions):
+                if self.is_halted(today):
+                    break
+                code, name = pos["code"], pos["name"]
+                if any(o.get("code") == code and o.get("side") == "sell" for o in self._strategy_open_orders(strat, st)):
+                    continue
+                sqty = int(pos.get("sellable") or 0)
+                if sqty <= 0:
+                    continue
+                act = prev_actions.get(code) or {}
+                act_type = act.get("action")
+                entry_day = pos.get("entry_day") or today
+                held_days = count_trading_days(entry_day, today)
+
+                sell_reason = None
+                if act_type in ("sell_all_ma60", "sell_all_ma20_trail", "sell_all_expired"):
+                    sell_reason = act.get("reason")
+                elif held_days >= int(cfg["max_hold_trading_days"]):
+                    sell_reason = f"보유 {held_days}거래일 경과(진입 {entry_day}, 기한 {cfg['max_hold_trading_days']}거래일) → 시가 전량 정리"
+                if not sell_reason:
+                    continue
+                q = self._safe_quote(strat, server_now, code, name=name, session="auc_open")
+                _ok, st = self._submit_order(
+                    strat, st, server_now, code, name, "sell", "market", None, sqty, "auc_open",
+                    sell_reason, ref_quote=q,
+                )
+
+            # 상태 갱신
+            positions = self._strategy_positions(strat, st)
+            pos_by_code = {p["code"]: p for p in positions}
+            held_codes = set(pos_by_code.keys())
+            open_orders = self._strategy_open_orders(strat, st)
+            open_buy_codes = {o["code"] for o in open_orders if o.get("side") == "buy"}
+            attempted = set(self.state.data["swing_attempted"].get(today, []))
+
+            # B. 2·3차 분할 추가 매수 (전날 마감 조건 충족 종목)
+            max_stock_budget = float(cfg["max_stock_budget"])
+            tranche_unit = max_stock_budget / float(cfg["tranches"])
+            for code, act in prev_actions.items():
+                if self.is_halted(today):
+                    break
+                if act.get("action") != "add_tranche":
+                    continue
+                if code not in pos_by_code or code in open_buy_codes or code in attempted:
+                    continue
+                pos = pos_by_code[code]
+                name = pos["name"]
+                smeta = self.state.data["swing_meta"].get(code) or {}
+                tranches_filled = int(smeta.get("tranches_filled") or 1)
+                if tranches_filled >= int(cfg["tranches"]) or smeta.get("half_tp_done"):
+                    continue
+                rem_stock_cap = max(0.0, max_stock_budget - float(pos.get("cost") or 0.0))
+                next_tranche = tranches_filled + 1
+                # 마지막 3차는 종목당 500만 원 남은 한도까지 채움
+                want_budget = rem_stock_cap if next_tranche >= int(cfg["tranches"]) else min(tranche_unit, rem_stock_cap)
+                binfo = self._strategy_budget_info(strat, st)
+                budget = min(want_budget, binfo["effective_buy_limit"])
+                kr_px = int((kr_by_code.get(code) or {}).get("price") or act.get("close") or 0)
+                if budget < int(cfg["min_price"]) or (kr_px > 0 and self._calc_buy_qty(budget, "market", None, kr_px) <= 0):
+                    msg = f"스윙 {next_tranche}차 추가 매수 예산 부족(종목 잔여 {rem_stock_cap:,.0f}원, 전략 잔여 {binfo['remaining']:,.0f}원)"
+                    self._record_missed(server_now, strat, code, name, kr_px, msg, miss_kind="budget")
+                    continue
+                if not self.client.can_quote(code):
+                    self.logger.write(
+                        server_now, strat, "decision", code=code, name=name,
+                        reason=f"동시 quote 상한({CONFIG['max_concurrent_quotes']}종목) 도달 — 추가 매수 다음 주기로 이월",
+                    )
+                    break
+                q = self._safe_quote(strat, server_now, code, name=name, session="auc_open")
+                if not q:
+                    continue
+                pr = q.get("price") or {}
+                ref_px = int(pr.get("price") or pr.get("prev_close") or kr_px or 0)
+                if ref_px < int(cfg["min_price"]):
+                    continue
+                qty = self._calc_buy_qty(budget, "market", None, ref_px)
+                ok, st = self._submit_order(
+                    strat, st, server_now, code, name, "buy", "market", None, qty, "auc_open",
+                    act.get("reason") or f"스윙 {next_tranche}차 추가 매집 → 시가 동시호가 매수",
+                    ref_quote=q, ref_price_hint=ref_px, meta_tag=f"swing_tranche_{next_tranche}",
+                )
+                if ok:
+                    attempted.add(code)
+                    self.state.data["swing_attempted"][today] = sorted(attempted)
+                    open_buy_codes.add(code)
+
+            # C. 1차 신규 진입 (전날 스윙·스중·멀티 검색식 + 최근 10거래일 기관+외국인 순매수 > 0)
+            active_slots = len(held_codes | open_buy_codes)
+            max_pos = int(cfg["max_positions"])
+            _src, cands = self._load_prev_cond_signals(today, server_now, strat, tuple(cfg["allowed_kinds"]))
+
+            if active_slots >= max_pos:
+                self.logger.write(server_now, strat, "decision", reason=f"스윙 최대 보유 슬롯({max_pos}종목) 도달 — 신규 매수 생략")
+                for cand in cands:
+                    code, name = cand["code"], cand["name"]
+                    if code in held_codes or code in open_buy_codes or code in attempted:
+                        continue
+                    kr_px = int((kr_by_code.get(code) or {}).get("price") or 0)
+                    if kr_px > 0 and kr_px < int(cfg["min_price"]):
+                        continue
+                    self._record_missed(
+                        server_now, strat, code, name, kr_px,
+                        f"최대 보유 슬롯({max_pos}종목) 도달로 스윙 1차 매수 건너뜀", miss_kind="max_positions",
+                    )
+            else:
+                for cand in cands:
+                    if self.is_halted(today):
+                        break
+                    code, name = cand["code"], cand["name"]
+                    if code in held_codes or code in open_buy_codes or code in attempted:
+                        continue
+                    kr_row = kr_by_code.get(code)
+                    kr_px = int(kr_row.get("price") or 0) if kr_row else 0
+                    if kr_px > 0 and kr_px < int(cfg["min_price"]):
+                        self.logger.write(server_now, strat, "skip", code=code, name=name, reason=f"기준가({kr_px}원) 최소가 미만")
+                        continue
+                    if active_slots >= max_pos:
+                        self._record_missed(
+                            server_now, strat, code, name, kr_px,
+                            f"최대 보유 슬롯({max_pos}종목) 도달로 스윙 1차 매수 건너뜀", miss_kind="max_positions",
+                        )
+                        continue
+                    owner = self._code_owner(code, st)
+                    if owner is not None and owner != strat:
+                        self.logger.write(
+                            server_now, strat, "skip", code=code, name=name, side="buy", owner=owner,
+                            reason=f"다른 전략({owner})이 보유·미체결 중인 종목 — 중복 진입 금지",
+                        )
+                        continue
+                    # 최근 10거래일 기관+외국인 순매수 합계 > 0 검증
+                    net10, n_days, flow_note = self._check_swing_10d_flow(code, server_now)
+                    if net10 is None or net10 <= 0:
+                        self._skip_once(
+                            server_now, strat, code, "flow10_neg", name=name,
+                            net_10d=net10, days=n_days, source=flow_note,
+                            reason=f"최근 {n_days or cfg['investor_days']}거래일 기관+외국인 순매수 합계({net10}) ≤ 0 — 스윙 후보 제외",
+                        )
+                        attempted.add(code)
+                        self.state.data["swing_attempted"][today] = sorted(attempted)
+                        continue
+                    binfo = self._strategy_budget_info(strat, st)
+                    budget = min(tranche_unit, binfo["effective_buy_limit"])
+                    if binfo["effective_buy_limit"] < int(cfg["min_price"]):
+                        msg = f"전략 예산 초과 방지(쓴 돈 {binfo['spent']:,.0f}원 / 한도 {binfo['budget_cap']:,.0f}원, 남은 예산 {binfo['remaining']:,.0f}원)"
+                        self.logger.write(server_now, strat, "skip", code=code, name=name, side="buy", reason=msg)
+                        self._record_missed(server_now, strat, code, name, kr_px, msg, miss_kind="budget")
+                        continue
+                    if kr_px > 0 and self._calc_buy_qty(budget, "market", None, kr_px) <= 0:
+                        msg = f"1차 매집 한도(약 {budget:,.0f}원)보다 1주 가격({kr_px:,}원)이 비싸 매수 생략"
+                        self._skip_once(server_now, strat, code, "slot", name=name, side="buy", reason=msg)
+                        self._record_missed(server_now, strat, code, name, kr_px, msg, miss_kind="budget")
+                        continue
+                    if not self.client.can_quote(code):
+                        self.logger.write(
+                            server_now, strat, "decision", code=code, name=name,
+                            reason=f"동시 quote 상한({CONFIG['max_concurrent_quotes']}종목) 도달 — 나머지 후보 다음 주기로 이월",
+                        )
+                        break
+                    q = self._safe_quote(strat, server_now, code, name=name, session="auc_open")
+                    if not q:
+                        continue
+                    pr = q.get("price") or {}
+                    ref_px = int(pr.get("price") or pr.get("prev_close") or kr_px or 0)
+                    if ref_px < int(cfg["min_price"]):
+                        continue
+                    binfo = self._strategy_budget_info(strat, st)
+                    budget = min(tranche_unit, binfo["effective_buy_limit"])
+                    qty = self._calc_buy_qty(budget, "market", None, ref_px)
+                    reason = (
+                        f"스윙 1차 매집(전날 {','.join(cand['kinds'])}:{','.join(cand['presets'])}, "
+                        f"기관+외국인 순매수 +{net10:,}주 [{flow_note}]) → 시가 동시호가 매수(1/3)"
+                    )
+                    ok, st = self._submit_order(
+                        strat, st, server_now, code, name, "buy", "market", None, qty, "auc_open", reason,
+                        ref_quote=q, ref_price_hint=ref_px, meta_tag="swing_tranche_1",
+                    )
+                    if ok:
+                        attempted.add(code)
+                        self.state.data["swing_attempted"][today] = sorted(attempted)
+                        active_slots += 1
+                        open_buy_codes.add(code)
+
+        # ② 정규장(09:00~15:19): 장중 손절(-10% 시장가 전량) + 익절(+20% 도달 시 절반 매도)
+        if parse_hm("09:00") <= hm < parse_hm("15:20"):
+            sl_pct = float(cfg["stop_loss_pct"])
+            tp_pct = float(cfg["take_profit_pct"])
+            for pos in self._strategy_positions(strat, st):
+                if self.is_halted(today):
+                    break
+                code, name, avg = pos["code"], pos["name"], float(pos["avg"])
+                sellable = int(pos.get("sellable") or 0)
+                if avg <= 0 or sellable <= 0:
+                    continue
+                smeta = self.state.data["swing_meta"].get(code) or {}
+                half_done = bool(smeta.get("half_tp_done"))
+                open_orders = self._strategy_open_orders(strat, st)
+                pos_sells = [o for o in open_orders if o.get("code") == code and o.get("side") == "sell"]
+
+                est_last = int(pos.get("last") or (kr_by_code.get(code) or {}).get("price") or 0)
+                if est_last <= 0:
+                    continue
+                est_chg = (est_last / avg - 1.0) * 100.0
+                near_sl = est_chg <= (sl_pct + 0.5)
+                near_tp = (not half_done) and (not pos_sells) and (est_chg >= tp_pct - 0.5)
+                if not near_sl and not near_tp:
+                    continue
+
+                q = self._safe_quote(strat, server_now, code, name=name, session="regular")
+                if not q:
+                    continue
+                pr = q.get("price") or {}
+                tr = q.get("trade") or {}
+                last = int(tr.get("price") or pr.get("price") or 0)
+                lower = int(pr.get("lower") or 0) or None
+                upper = int(pr.get("upper") or 0) or None
+                if last <= 0:
+                    continue
+                chg_from_avg = (last / avg - 1.0) * 100.0
+
+                if chg_from_avg <= sl_pct:
+                    for o in pos_sells:
+                        _ok, st = self._cancel_order(strat, st, server_now, o, f"스윙 손절({chg_from_avg:.2f}%) 전 기존 매도 취소")
+                    refreshed = next((p for p in self._strategy_positions(strat, st) if p["code"] == code), pos)
+                    sqty = int(refreshed.get("sellable") or 0)
+                    _ok, st = self._submit_order(
+                        strat, st, server_now, code, name, "sell", "market", None, sqty, "regular",
+                        f"스윙 장중 손절 도달(평단 {avg:,.0f}원 대비 {chg_from_avg:.2f}% ≤ {sl_pct}%)",
+                        ref_quote=q, ref_price_hint=last, meta_tag="swing_stop_loss",
+                    )
+                    continue
+
+                if not half_done and not pos_sells and chg_from_avg >= tp_pct:
+                    half_qty = sellable // 2 if sellable >= 2 else sellable
+                    tp_price = round_tick(avg * (1.0 + tp_pct / 100.0), mode="up", lower=lower, upper=upper)
+                    _ok, st = self._submit_order(
+                        strat, st, server_now, code, name, "sell", "limit", tp_price, half_qty, "regular",
+                        f"스윙 익절 도달(평단 {avg:,.0f}원 대비 +{chg_from_avg:.2f}% ≥ +{tp_pct}%) → 절반({half_qty}/{sellable}주) 지정가({tp_price:,}원)",
+                        ref_quote=q, ref_price_hint=last, meta_tag="swing_half_tp",
+                    )
+
+        # ③ 15:31~20:00 하루 한 번: 보유·후보 종목 일봉 20·60일선 계산 + 다음 날 시가 액션 저장
+        if parse_hm(cfg["ma_scan_start"]) <= hm <= parse_hm(cfg["ma_scan_end"]):
+            if today not in self.state.data["swing_ma"]:
+                # 보유 종목 + 당일(또는 직전) 스윙·스중·멀티 후보(최대 10개)에 대해 이평 계산
+                extra_codes: list[str] = []
+                try:
+                    pmap = self._load_preset_kinds(today, server_now, strat)
+                    if pmap:
+                        cs = self.client.get_cond_state()
+                        allowed = set(cfg["allowed_kinds"])
+                        for bucket_name in ("results", "last_day"):
+                            bucket = cs.get(bucket_name) or {}
+                            if not isinstance(bucket, dict):
+                                continue
+                            for pid, items in bucket.items():
+                                if pmap.get(pid) not in allowed or not isinstance(items, list):
+                                    continue
+                                for it in items:
+                                    c = str((it or {}).get("code") or "").strip().zfill(6)
+                                    if c.isdigit() and c not in extra_codes:
+                                        extra_codes.append(c)
+                            if extra_codes:
+                                break
+                except Exception:
+                    pass
+                self._evaluate_swing_eod(st, server_now, kr_by_code, extra_codes=extra_codes[:10])
+        return st
+
     # ── 1회 틱 & 루프 실행 ────────────────────────────────────────────────
+    def _ordered_strategies(self, server_now: datetime) -> list[str]:
+        """아침(08:00~09:10)에는 전일 보유분 매도(③⑤)가 신규 매수(①④⑥)보다 먼저 실행되도록 순서 조정."""
+        hm = server_now.hour * 60 + server_now.minute
+        if parse_hm("08:00") <= hm <= parse_hm("09:10"):
+            priority = ("close_to_open", "flow_evening", "swing_accum", "cond_next_open", "leader_open", "gap_pullback")
+            return [s for s in priority if s in self.strategies] + [s for s in self.strategies if s not in priority]
+        return list(self.strategies)
+
     def step(self) -> dict:
         self._step_errors = 0
         self._dry_spent = {s: 0.0 for s in STRATEGIES}
@@ -1684,11 +3197,10 @@ class PaperBot:
         st = self._ensure_round(st, server_now)
         self._sync_fills_and_state(st, server_now)
 
-        # /api/kr-stocks는 한 틱당 한 번만 조회해 3전략이 공유 (네이버 캐시, KIS 호출 0)
+        # /api/kr-stocks는 한 틱당 한 번만 조회해 6전략이 공유 (네이버 캐시, KIS 호출 0)
         kr_rows, kr_by_code = self._get_kr_map(self.strategies[0], server_now)
 
-        # 아침 08:40~09:10에는 close_to_open 매도가 먼저 실행돼 현금·종목을 비우도록 자연스러운 순서 유지
-        for strat in self.strategies:
+        for strat in self._ordered_strategies(server_now):
             if self.is_halted(today):
                 break
             if strat == "cond_next_open":
@@ -1697,6 +3209,12 @@ class PaperBot:
                 st = self._run_gap_pullback(st, server_now, kr_rows, kr_by_code)
             elif strat == "close_to_open":
                 st = self._run_close_to_open(st, server_now, kr_rows, kr_by_code)
+            elif strat == "leader_open":
+                st = self._run_leader_open(st, server_now, kr_rows, kr_by_code)
+            elif strat == "flow_evening":
+                st = self._run_flow_evening(st, server_now, kr_rows, kr_by_code)
+            elif strat == "swing_accum":
+                st = self._run_swing_accum(st, server_now, kr_by_code)
             else:
                 raise ValueError(f"알 수 없는 전략: {strat}")
 
@@ -1732,7 +3250,11 @@ class PaperBot:
                 now_cur = parse_server_now(st.get("now"))
                 if not once:
                     hm = now_cur.hour * 60 + now_cur.minute
-                    if now_cur.weekday() >= 5 or hm < parse_hm("08:30") or hm > parse_hm("15:40"):
+                    if (
+                        now_cur.weekday() >= 5
+                        or hm < parse_hm(CONFIG["active_start"])
+                        or hm > parse_hm(CONFIG["active_end"])
+                    ):
                         sleep_for = idle_gap
             except Exception as e:
                 if self._step_errors == 0:
@@ -1773,21 +3295,21 @@ def parse_strategies(raw: str | None, legacy_one: str | None = None) -> list[str
 
 
 def main():
-    parser = argparse.ArgumentParser(description="StockView 모의투자 실무 테스트 통합 봇 (한 계좌 + 3전략)")
+    parser = argparse.ArgumentParser(description="StockView 모의투자 실무 테스트 통합 봇 (한 계좌 1억 + 6전략)")
     parser.add_argument("--base", required=True, help="시험 서버 주소 (예: http://127.0.0.1:5002)")
     parser.add_argument(
         "--strategies",
         default=",".join(STRATEGIES),
-        help="함께 돌릴 전략 목록(쉼표 구분, 기본 cond_next_open,gap_pullback,close_to_open)",
+        help="함께 돌릴 전략 목록(쉼표 구분, 기본 6전략 전부)",
     )
     parser.add_argument("--strategy", default=None, help="(하위 호환) 단일 전략만 실행")
     parser.add_argument("--dry-run", action="store_true", help="실제 주문을 보내지 않고 냈을 주문만 기록")
     parser.add_argument("--once", action="store_true", help="1회만 점검·실행하고 종료")
     parser.add_argument("--interval", type=float, default=None, help="반복 간격(초, 기본 15초)")
     parser.add_argument("--log-dir", default="logs/paperlab", help="JSONL·state.json 디렉터리")
-    parser.add_argument("--cond-base", default=None, help="조건검색 이력 조회용 서버 주소(기본 --base)")
+    parser.add_argument("--cond-base", default=None, help="조건검색 이력·수급 폴백 조회용 서버 주소(기본 --base)")
     parser.add_argument("--state-file", default=None, help="봇 상태 JSON 파일 경로(기본 <log-dir>/state.json)")
-    parser.add_argument("--signals-file", default=None, help="cond_next_open 오프라인/시험용 신호 JSON 파일")
+    parser.add_argument("--signals-file", default=None, help="cond_next_open/swing_accum 오프라인·시험용 신호 JSON 파일")
     args = parser.parse_args()
 
     strategies = parse_strategies(args.strategies, args.strategy)
