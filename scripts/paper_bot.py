@@ -5,7 +5,7 @@
   ① cond_next_open (단타·단스 조건검색 → 다음 날 시가 동시호가, 1,000만)
   ② gap_pullback   (09:00~09:30 갭상승 눌림 매수, +4% 익절 / -2% 손절 / 15:10~15:15 정리, 1,000만)
   ③ close_to_open  (15:20 종가 매수 → 다음 날 넥스트 -2% 손절 / 시가 매도, 1,000만)
-  ④ leader_open    (전날 주도주 선별 → 다음 날 시가 매수, +4% 익절 / -2% 손절 / 15:10~15:15 정리, 1,000만)
+  ④ leader_open    (전날 주도주 선별 → 다음 날 시가 매수, +4% 익절 / -2% 손절 / 15:10~15:15 정리, 1,000만; 예외: ③·⑤ 밤샘 보유 종목은 같은 시가에 별도 수량으로 중복 매수 허용)
   ⑤ flow_evening   (18:00~19:00 수급 상위 → 19:00~20:00 애프터 지정가 → 다음 날 넥스트 +3%/-1.5% / 시가 매도, 1,000만)
   ⑥ swing_accum    (전날 스윙·스중·멀티 + 최근 10일 기관+외국인 순매수 > 0 → 3분할 매집, 5,000만)
 - 계좌 하나(1억 원)를 전략별 고정 배정 금액(단타 ①~⑤ 각 1,000만, ⑥ 5,000만)으로 나누어 관리한다.
@@ -179,6 +179,7 @@ STRATEGIES = (
 )
 SWING_STRATEGIES = ("swing_accum",)
 SHORT_TERM_STRATEGIES = tuple(s for s in STRATEGIES if s not in SWING_STRATEGIES)
+LEADER_OVERLAP_OWNERS = frozenset(("close_to_open", "flow_evening"))
 
 KST = timezone(timedelta(hours=9))
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1049,6 +1050,28 @@ class PaperBot:
                 return "untagged"
         return None
 
+    def _code_owners(self, code: str, st: dict) -> set[str]:
+        """이 종목을 현재 보유·미체결(또는 dry-run 진입) 중인 전략 이름 전부 반환."""
+        owners: set[str] = set()
+        if self.dry_run and code in self._dry_owned:
+            owners.add(self._dry_owned[code])
+        has_strat_pos = False
+        for s in STRATEGIES:
+            pos = (self.state.data["strategy_positions"].get(s) or {}).get(code)
+            if pos and int(pos.get("qty") or 0) > 0:
+                owners.add(s)
+                has_strat_pos = True
+        order_strat = self.state.data["order_strategy"]
+        for o in (st.get("orders") or []):
+            if o.get("status") == "open" and o.get("code") == code:
+                owners.add(order_strat.get(str(o.get("id"))) or "untagged")
+        if not has_strat_pos:
+            for p in (st.get("positions") or []):
+                if p.get("code") == code and int(p.get("qty") or 0) > 0:
+                    owners.add("untagged")
+                    break
+        return owners
+
     def _strategy_open_orders(self, strategy: str, st: dict) -> list[dict]:
         order_strat = self.state.data["order_strategy"]
         return [
@@ -1141,6 +1164,7 @@ class PaperBot:
         ref_quote: dict | None = None,
         ref_price_hint: int | None = None,
         meta_tag: str | None = None,
+        allow_overlap_owners: set[str] | frozenset[str] | None = None,
     ) -> tuple[bool, dict]:
         today = server_now.strftime("%Y-%m-%d")
         rq = summarize_quote(ref_quote) if ref_quote else {}
@@ -1165,14 +1189,25 @@ class PaperBot:
 
         # 같은 종목 중복 보유·미체결 최종 차단 (매수)
         if side == "buy":
-            owner = self._code_owner(code, st)
-            if owner is not None and owner != strategy:
-                self.logger.write(
-                    server_now, strategy, "skip", code=code, name=name, side=side,
-                    owner=owner,
-                    reason=f"다른 전략({owner})이 보유·미체결 중인 종목 — 중복 진입 금지",
-                )
-                return False, st
+            if allow_overlap_owners:
+                others = self._code_owners(code, st) - {strategy}
+                blocked = sorted(others - set(allow_overlap_owners))
+                if blocked:
+                    self.logger.write(
+                        server_now, strategy, "skip", code=code, name=name, side=side,
+                        owner=blocked[0], owners=sorted(others),
+                        reason=f"다른 전략({','.join(blocked)})이 보유·미체결 중인 종목 — 중복 진입 금지",
+                    )
+                    return False, st
+            else:
+                owner = self._code_owner(code, st)
+                if owner is not None and owner != strategy:
+                    self.logger.write(
+                        server_now, strategy, "skip", code=code, name=name, side=side,
+                        owner=owner,
+                        reason=f"다른 전략({owner})이 보유·미체결 중인 종목 — 중복 진입 금지",
+                    )
+                    return False, st
 
             # 전략 예산 초과 최종 차단
             binfo = self._strategy_budget_info(strategy, st)
@@ -1223,7 +1258,7 @@ class PaperBot:
             self._bump_order_count(today, strategy)
             if side == "buy":
                 self._dry_spent[strategy] = self._dry_spent.get(strategy, 0.0) + est_cost
-                self._dry_owned[code] = strategy
+                self._dry_owned.setdefault(code, strategy)
             self.logger.write(
                 server_now, strategy, "dry_order",
                 code=code, name=name, side=side, otype=otype, price=price,
@@ -2293,13 +2328,22 @@ class PaperBot:
                                 f"최대 보유 슬롯({max_pos}종목) 도달로 매수 건너뜀", miss_kind="max_positions",
                             )
                             continue
-                        owner = self._code_owner(code, st)
-                        if owner is not None and owner != strat:
-                            self.logger.write(
-                                server_now, strat, "skip", code=code, name=name, side="buy", owner=owner,
-                                reason=f"다른 전략({owner})이 보유·미체결 중인 종목 — 중복 진입 금지",
-                            )
-                            continue
+                        others = self._code_owners(code, st) - {strat}
+                        if others:
+                            if others <= LEADER_OVERLAP_OWNERS:
+                                self.logger.write(
+                                    server_now, strat, "overlap", code=code, name=name, side="buy",
+                                    owners=sorted(others),
+                                    reason="③·⑤ 밤샘 보유 종목 — 같은 시가에 따로 매수(수량은 전략별 관리)",
+                                )
+                            else:
+                                blocked = sorted(others - LEADER_OVERLAP_OWNERS)
+                                self.logger.write(
+                                    server_now, strat, "skip", code=code, name=name, side="buy",
+                                    owner=blocked[0], owners=sorted(others),
+                                    reason=f"다른 전략({','.join(blocked)})이 보유·미체결 중인 종목 — 중복 진입 금지",
+                                )
+                                continue
                         binfo = self._strategy_budget_info(strat, st)
                         budget = min(binfo["budget_cap"] * float(cfg["slot_fraction"]), binfo["effective_buy_limit"])
                         if binfo["effective_buy_limit"] < int(cfg["min_price"]):
@@ -2333,6 +2377,7 @@ class PaperBot:
                         ok, st = self._submit_order(
                             strat, st, server_now, code, name, "buy", "market", None, qty, "auc_open", reason,
                             ref_quote=q, ref_price_hint=ref_px,
+                            allow_overlap_owners=LEADER_OVERLAP_OWNERS,
                         )
                         if ok:
                             attempted.add(code)
