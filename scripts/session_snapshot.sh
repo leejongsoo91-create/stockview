@@ -41,6 +41,11 @@ MODE="${1:---save}"
   if [ -z "$home" ]; then echo "- 집 서버 코드: 확인 못 함 (SSH 연결 안 됨)"
   elif [ "$home" = "$main" ]; then echo "- 집 서버 코드: $home = GitHub main (반영됨)"
   else echo "- ⚠️ 집 서버 코드: $home ≠ GitHub main $main — 반영 안 됨 (docs/decisions/006 반영 명령)"; fi
+  # Drive 바깥 백업 (scripts/backup_drive.sh, 결정 015) — 30시간 넘게 안 올라갔으면 ⚠️
+  bs=logs/backup_drive.status
+  if [ ! -f "$bs" ]; then echo "- ⚠️ Drive 백업: 기록 없음 (scripts/backup_drive.sh)"
+  elif [ $(( $(date +%s) - $(stat -c %Y "$bs") )) -gt 108000 ]; then echo "- ⚠️ Drive 백업 멈춤: 마지막 $(cat "$bs")"
+  else echo "- Drive 백업: $(cat "$bs")"; fi
   prog="$(awk '/^## 🔨 진행 중/{f=1;next} /^## /{f=0} f && /^\| / && !/^\| 항목/ && !/^\|---/' docs/ROADMAP.md 2>/dev/null)"
   echo "- ROADMAP 진행 중: $([ -n "$prog" ] && echo && echo "$prog" | sed 's/^/  /' || echo '없음')"
   echo "- 최근 커밋:"; git log --oneline -5 | sed 's/^/  - /'

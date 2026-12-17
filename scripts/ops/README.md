@@ -51,7 +51,10 @@ Proxmox 웹 화면 → CT monitor → 콘솔(root):
 구글 권한은 **drive.file**(rclone이 만든 파일만) — 드라이브의 다른 파일은 못 본다. 구글에는 파일 이름·내용 모두 암호화돼 올라간다.
 ⚠️ **암호화 비밀번호 두 개(password·salt)를 잃으면 집 밖 백업을 못 푼다** — 사용자가 따로 적어 둔다(저장소·메모리에 쓰지 않음).
 
-Proxmox 웹 화면 → CT monitor → 콘솔(root). 1~2번은 위 "백업 결과를 점검 기록에 남기기" 2~3번과 같다(새 커밋 해시로):
+**12-17: 아래 1~9번을 한 번에 하는 `scripts/ops/offsite_setup.sh`** — 노트북 WSL에서 `rclone authorize "drive" "eyJzY29wZSI6ImRyaXZlLmZpbGUifQ" | ssh root@<감시 CT> 'umask 077; cat > /root/rclone-authorize.txt'`(토큰이 화면에 안 찍힘) → 감시 CT에서 스크립트를 받아 읽어 본 뒤 `bash offsite_setup.sh <커밋 해시>`. 암호 두 개는 실행 화면에 한 번만 나온다.
+개발 CT 데이터(봇 기록·api/ 원본)는 개발 CT `scripts/backup_drive.sh`(매일 03:40, gpg 암호, 드라이브 `StockView-backup/dev/`)가 따로 맡는다.
+
+손으로 할 때: Proxmox 웹 화면 → CT monitor → 콘솔(root). 1~2번은 위 "백업 결과를 점검 기록에 남기기" 2~3번과 같다(새 커밋 해시로):
 1. `C=<커밋 해시>` 받고 문법 확인 → `/opt/sv-backup/backup_home.py` 바꾸기
 2. `apt-get install -y rclone`
 3. 구글 연결: `rclone config --config /etc/sv-backup/rclone.conf`
