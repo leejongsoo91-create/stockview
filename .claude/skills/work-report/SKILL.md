@@ -37,7 +37,8 @@ description: StockView 작업계획서·결과보고서 양식과 기록·커밋
 - (예: git revert <커밋>)
 ```
 
-3. 승인되면 ROADMAP "진행 중" 표에 한 줄 추가한다 (worktree 병렬 작업 중이면 생략 — main 병합 때 처리).
+3. 계획서를 올릴 때 작업 번호(`보고서N`, 주식끼리 이어 씀 — CLAUDE.md 「개발 관리 보드」)를 정하고 카드를 만든다: `python3 scripts/worklog.py card 보고서<N> --title "<제목>" --section "결정 대기" [--report <주소>]`
+4. 승인되면 `python3 scripts/worklog.py start 보고서<N> "<제목>" --reason "<왜>"` 그리고 ROADMAP "진행 중" 표에 한 줄 추가한다 (worktree 병렬 작업 중이면 ROADMAP은 생략 — main 병합 때 처리).
 
 ## B. 완료 후 — 검증 → 기록 → 보고서 → 커밋 → 푸시 확인
 
@@ -81,10 +82,11 @@ description: StockView 작업계획서·결과보고서 양식과 기록·커밋
 ```
 
 ### 4) 커밋
-- 메시지: `feat:` / `fix:` / `refactor:` / `chore:` / `docs:` + 한글 요약. 성격이 다른 변경은 커밋을 나눈다.
+- 메시지: `feat:` / `fix:` / `refactor:` / `chore:` / `docs:` + 한글 요약. 본문에 `왜:` 줄·`작업: <번호>` 줄·`- ` 바꾼 내용 줄. 성격이 다른 변경은 커밋을 나눈다.
 - `git add`는 파일을 지정해서 한다 (`-A` 지양). `data/pe_eps_cache.json`은 기능 커밋에 섞지 않는다.
 - `api/`, `.env`, 키 파일이 스테이징되지 않았는지 `git status`로 확인한다.
 
 ### 5) 푸시 — 반드시 확인 후
 - 보고서 끝 "푸시 대기 중인 커밋"을 보여주고 **사용자가 승인할 때만** `git push`한다. 자동 푸시 금지.
 - 이유: 저장소가 공개 상태이고, Render가 연결돼 있으면 main 푸시가 곧 배포가 될 수 있다.
+- 푸시 뒤 `python3 scripts/worklog.py commit <번호> <커밋...>`, 집 서버 반영·확인이 끝나면(반영할 것이 없으면 검증 통과 뒤) `worklog.py done <번호>`. 기록 실패는 작업을 막지 않는다.

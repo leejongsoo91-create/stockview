@@ -33,7 +33,24 @@
 5. **무료 도구만** — 검증·병렬 도구는 무료(herdr, wmux, Playwright)만 쓴다. 유료 서비스·유료 API 호출(음성 브리핑 재생성 등)은 먼저 묻는다.
 6. **기록은 docs/에** — 완료는 `docs/CHANGELOG.md` 맨 위 한 줄, 할 일은 `docs/ROADMAP.md`. 메모리에는 짧은 사실·선호만 남긴다.
 7. **herdr 창·wmux 프리셋 공간**을 닫거나 다시 만들기 전에는 진행 중인 Claude·서버가 있는지 확인하고 사용자에게 묻는다.
-8. **커밋 메시지에 `왜:` 한 줄** — 제목 아래 본문에 `왜: <작업한 이유>`를 쓴다. 노트북에서 main에 커밋하면 `.git/hooks/post-commit`(저장소에는 없음)이 90초 뒤 대시보드(LEE0011) 중앙관제 개발 창에 작업을 자동으로 남기고, 이 줄이 "작업 이유"가 된다. **서버 PC 커밋은 아직 자동 기록되지 않는다**(LEE0011은 따로 결정 — 건드리지 않음). 바꾼 내용은 CHANGELOG 줄과 본문의 `- ` 줄에서 가져간다. 실패해도 커밋은 그대로이며 `.git/dev-work-hook.log`에 남는다. 이미 커밋한 것을 amend·rebase하면 기록이 겹칠 수 있으니 되도록 새 커밋으로 고친다.
+8. **커밋 메시지에 `왜:`·`작업:` 줄** — 제목 아래 본문에 `왜: <작업한 이유>`, `작업: <번호>`(아래 「개발 관리 보드」), 바꾼 내용은 `- ` 줄들. 기록은 `scripts/worklog.py`가 대시보드(lee-0011) 개발 관리 보드로 보낸다(12-18, 대시보드 보고서40-1). 노트북 예전 `.git/hooks/post-commit` 훅은 끈다(worklog.py commit으로 대신). 이미 커밋한 것을 amend·rebase하면 기록이 겹칠 수 있으니 되도록 새 커밋으로 고친다.
+
+---
+
+## 개발 관리 보드 (대시보드 보고서47·40-1과 같은 기준, 12-18)
+
+- 작업 번호는 한글: 작업계획서(보고서) 단계는 `보고서N-M`(단계 없으면 `보고서N`), 보고서 없는 작은 수정은 `수정-YYYYMMDD-N`.
+  보고서 번호 = 보드 카드 번호(주식-N). 번호는 주식끼리 이어 쓴다(대시보드 번호와 따로).
+1. 보고서를 올리면 카드를 만든다: `python3 scripts/worklog.py card 보고서<N> --title "<제목>" --section "결정 대기" --report <주소>`
+   아이디어는 `card new --title "…" --section "아이디어"`로 다음 번호를 받는다.
+2. 계획 승인 때: `python3 scripts/worklog.py start <번호> "<제목>" --reason "<왜>" --report <보고서 주소>`
+3. 커밋 메시지 본문: `왜: <이유>` 줄, `작업: <번호>` 줄, 바꾼 내용은 `- ` 줄들
+4. 커밋·푸시 뒤: `python3 scripts/worklog.py commit <번호> [커밋...]` (바뀐 파일·줄 수·분야는 git에서)
+5. 배포 확인 통과 뒤: `python3 scripts/worklog.py done <번호>` (되돌렸으면 `revert`)
+- 칸: 아이디어 · 결정 대기 · 할 일 · 진행 중 · 확인 대기 · 완료 · 보류. 진행 중·확인 대기·완료는 2·4·5가 알아서 옮긴다.
+- 단계마다 한 줄 기록: `python3 scripts/worklog.py log <lead|review|qa|devops> <kind> <running|pass|fail|info> "한 줄 요약" --work <번호>`
+- 요약에 비밀 값·코드 본문·계좌/손익 숫자를 넣지 않는다. 기록 실패는 작업을 막지 않는다(못 보낸 것은 `logs/worklog-pending.jsonl` → `worklog.py flush`).
+- 비밀 값·입구 주소는 `api/stock-log-secret.txt`(1줄 비밀, 2줄 주소, 권한 600) — 커밋 금지.
 
 ---
 
