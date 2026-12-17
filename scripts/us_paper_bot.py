@@ -395,9 +395,11 @@ class UsKisClient:
         KEYB = 받은 것 중 가장 이른 봉의 xymd+xhms, NEXT=1이면 그보다 앞쪽(그 봉 포함)을 준다(12-18 실제 호출로 확인)."""
         by_key: dict[tuple, dict] = {}
         keyb = ""
+        self.last_minute_fetch_failed = False
         for _ in range(CONFIG["minute_max_pages"]):
             page = self.get_minute_bars(excd, symb, nrec=CONFIG["minute_nrec_max"], keyb=keyb)
             if page is None:
+                self.last_minute_fetch_failed = True   # 조회 실패 — 빈틈이 생겨도 다음 주기에 다시 받는다(QA53 P3)
                 if not by_key:
                     return None, None
                 break
@@ -1059,6 +1061,9 @@ class UsPaperBot:
 
         # 2) ② earn_gap: 오늘(bmo) + 전 거래일(amc) 실적 일정 조회
         prev_day = prev_us_trading_day(day)
+        _hol = {d for d, v in self.state.data["holiday_detected"].items() if v}   # QA53 P6
+        while prev_day in _hol:
+            prev_day = prev_us_trading_day(prev_day)
         rows_today, src_today = fetch_nasdaq_earnings_raw(day)
         rows_prev, src_prev = fetch_nasdaq_earnings_raw(prev_day)
 
@@ -1242,6 +1247,14 @@ class UsPaperBot:
 
         if not has_today:
             self.state.data["holiday_detected"][day] = True
+            # QA53 P2: 목록에 없던 휴장일에 걸린 시가 주문은 다음 거래일 시가로 미룬다(안 그러면 영원히 대기·현금 묶임)
+            nxt = next_us_trading_day(day)
+            for o in self.state.data["pending_orders"]:
+                if o.get("status") in ("pending", "fill_pending") and o["order_type"] == "MOO" and o["target_day"] == day:
+                    o["target_day"] = nxt
+                    o["status"] = "pending"
+                    self.logger.write(now_et, o["strategy"], "order_moved", order_id=o["id"], ticker=o["ticker"],
+                                      side=o["side"], from_day=day, to_day=nxt, reason="휴장 감지 — 다음 거래일 시가로")
             for s in STRATEGIES:
                 self.logger.write(
                     now_et, s, "market_holiday",
@@ -1326,7 +1339,12 @@ class UsPaperBot:
                     continue
                 # 못 덮은 구간 (받은 가장 이른 봉이 since 다음 1분보다 늦음)
                 want = _hhmmss_add_min(since, 1) if since != "092959" else "093000"
-                if earliest and earliest != "000000" and earliest > want and pos.get("mon_gap_logged") != f"{day} {since}":
+                has_gap = bool(earliest and earliest != "000000" and earliest > want)
+                fetch_failed = bool(getattr(self.kis, "last_minute_fetch_failed", False))
+                if has_gap and fetch_failed:
+                    # QA53 P3: 조회가 중간에 실패해 생긴 빈틈 — 판정은 받은 봉으로 하되 「봤음」 표시는 올리지 않는다
+                    pass
+                elif has_gap and pos.get("mon_gap_logged") != f"{day} {since}":
                     pos["mon_gap_logged"] = f"{day} {since}"
                     self.logger.write(
                         now_et, strat, "monitor_gap", ticker=tk, day=day,
@@ -1362,7 +1380,7 @@ class UsPaperBot:
                     changed = True
                     done_upto = None
                     break
-                if done_upto and tk in self.state.data["positions"][strat]:
+                if done_upto and tk in self.state.data["positions"][strat] and not (has_gap and fetch_failed):
                     self.state.data["positions"][strat][tk]["mon_last"] = f"{day} {done_upto}"
                     changed = True
 
@@ -1581,6 +1599,22 @@ class UsPaperBot:
         holiday_extra = {d for d, v in self.state.data["holiday_detected"].items() if v}
         while prev in holiday_extra:
             prev = prev_us_trading_day(prev)
+        # QA53 P2: 휴장으로 판정된 날에 걸린 주문 — 시가는 오늘 시가로 미루고 종가는 취소(영원히 대기·현금 묶임 방지)
+        moved = False
+        for o in self.state.data["pending_orders"]:
+            if o.get("status") in ("pending", "fill_pending") and o["target_day"] < today and o["target_day"] in holiday_extra:
+                moved = True
+                if o["order_type"] == "MOO":
+                    self.logger.write(now_et, o["strategy"], "order_moved", order_id=o["id"], ticker=o["ticker"],
+                                      side=o["side"], from_day=o["target_day"], to_day=today, reason="그날 휴장 — 오늘 시가로")
+                    o["target_day"], o["status"] = today, "pending"
+                else:
+                    o["status"] = "cancelled"
+                    self.logger.write(now_et, o["strategy"], "cancel", order_id=o["id"], ticker=o["ticker"],
+                                      side=o["side"], target_day=o["target_day"], reason="그날 휴장 — 종가 주문 취소")
+        if moved:
+            self.state.data["pending_orders"] = [o for o in self.state.data["pending_orders"] if o.get("status") != "cancelled"]
+            self.state.save()
         if self.state.step_done(prev, "finalized"):
             return True
         cur_m = hm_min(now_et)
@@ -1598,12 +1632,40 @@ class UsPaperBot:
                 self.logger.write(now_et, s_, "error", day=prev,
                                   reason=f"ET {now_et.strftime('%H:%M')}까지 {prev} 확정 일봉을 못 받음 — 종가 체결·신호는 다음 실행 때, 오늘 신규 시가 매수는 건너뜀")
             self.state.data.setdefault("skip_new_buys", {})[today] = True
+            # QA53 P2: 그날이 목록에 없던 휴장일이었을 수 있다 — 그날 시가 주문은 오늘 시가로 미룬다(09:20 < 09:31 체결)
+            for o in self.state.data["pending_orders"]:
+                if o.get("status") in ("pending", "fill_pending") and o["order_type"] == "MOO" and o["target_day"] == prev:
+                    o["target_day"], o["status"] = today, "pending"
+                    self.logger.write(now_et, o["strategy"], "order_moved", order_id=o["id"], ticker=o["ticker"],
+                                      side=o["side"], from_day=prev, to_day=today,
+                                      reason="그날 확정 일봉 없음(휴장일 수 있음) — 오늘 시가로")
+            # QA53 P1: 포기했으면 끝난 것으로 표시 — 안 그러면 45초마다 다시 조회·오류 기록이 쌓였다.
+            # 남은 종가 주문은 다음 거래일 확정 때(target_day ≤ 그날 전 거래일) 체결되고, 이날 신호만 빠진다.
+            self.state.mark_step_done(prev, "finalized")
+            self.state.mark_step_done(prev, "finalize_failed")
             self.state.save()
             return True   # 08:30 단계는 진행(청산 주문은 나감), 신규 매수만 건너뜀
 
         # 1) 전 거래일(또는 그 전) 종가·못 끝난 시가 주문을 확정 일봉으로 체결
         still: list[dict] = []
         filled: list[tuple] = []
+        # QA53 P2: SPY 일봉이 그 뒤 날짜는 있는데 그날만 없으면 그날은 휴장(목록에 없던) — 그날 시가 주문은 오늘로 미루고
+        # 종가 주문은 취소(현금이 묶이지 않게)
+        spy_days = {b["d"] for b in (spy_page or [])}
+        for o in self.state.data["pending_orders"]:
+            td = o["target_day"]
+            if (o.get("status") in ("pending", "fill_pending") and td <= prev and td not in spy_days
+                    and spy_days and min(spy_days) < td < max(spy_days)):
+                self.state.data["holiday_detected"][td] = True
+                if o["order_type"] == "MOO":
+                    o["target_day"], o["status"] = today, "pending"
+                    self.logger.write(now_et, o["strategy"], "order_moved", order_id=o["id"], ticker=o["ticker"],
+                                      side=o["side"], from_day=td, to_day=today, reason="그날 휴장(SPY 일봉 없음) — 오늘 시가로")
+                else:
+                    o["status"] = "cancelled"
+                    self.logger.write(now_et, o["strategy"], "cancel", order_id=o["id"], ticker=o["ticker"],
+                                      side=o["side"], target_day=td, reason="그날 휴장(SPY 일봉 없음) — 종가 주문 취소")
+        self.state.data["pending_orders"] = [o for o in self.state.data["pending_orders"] if o.get("status") != "cancelled"]
         for o in self.state.data["pending_orders"]:
             if o.get("status") not in ("pending", "fill_pending") or o["target_day"] > prev:
                 still.append(o)
@@ -1615,6 +1677,10 @@ class UsPaperBot:
             bar = next((b for b in (page or []) if b["d"] == o["target_day"]), None)
             if not bar or bar["c"] <= 0:
                 still.append(o)
+                # QA53 P5: 못 받으면 조용히 남지 않게 기록 (다음 거래일 확정 때 다시)
+                self.logger.write(now_et, o["strategy"], "fill_delayed", order_id=o["id"], ticker=o["ticker"],
+                                  order_type=o["order_type"], target_day=o["target_day"],
+                                  reason="확정 일봉을 못 받음(조회 실패 또는 그날 거래 없음) — 다음 확정 때 다시")
                 continue
             kind = "open" if o["order_type"] == "MOO" else "close"
             px = float(bar["o"] if kind == "open" else bar["c"])
@@ -1649,55 +1715,6 @@ class UsPaperBot:
         self.state.mark_step_done(prev, "finalized")
         self.state.save()
         return True
-
-    def step_fill_moc_orders(self, now_et: datetime) -> None:
-        day = now_et.strftime("%Y-%m-%d")
-        remaining: list[dict] = []
-        changed = False
-        for o in self.state.data["pending_orders"]:
-            if o.get("status") != "pending" or o["order_type"] != "MOC" or o["target_day"] != day:
-                remaining.append(o)
-                continue
-            page = self.kis.get_daily_page(o["excd"], o["ticker"], bymd="")
-            bar = next((b for b in (page or []) if b["d"] == day), None)
-            if not bar or bar["c"] <= 0:
-                remaining.append(o)
-                continue
-            changed = True
-            close_px = float(bar["c"])
-            meta = dict(o.get("meta") or {})
-            if o["strategy"] == "earn_gap" and o["side"] == "buy":
-                meta["reaction_low"] = float(bar["l"])
-            if o["side"] == "sell":
-                self._execute_sell_fill(
-                    now_et, o["strategy"], o["ticker"],
-                    close_px, day, "MOC", o["reason"], order_id=o["id"],
-                )
-            else:
-                self._execute_buy_fill(
-                    now_et, o["strategy"], o["ticker"], o["excd"], o["qty"],
-                    close_px, day, "MOC", o["reason"], meta=meta, order_id=o["id"],
-                )
-        if changed:
-            self.state.data["pending_orders"] = remaining
-            self.state.save()
-
-    # ── ET 16:40 이후: 공식가 미수신 주문 → fill_pending 전환 ──────────────────
-    def step_mark_fill_pending(self, now_et: datetime) -> None:
-        day = now_et.strftime("%Y-%m-%d")
-        changed = False
-        for o in self.state.data["pending_orders"]:
-            if o.get("status") == "pending" and o["target_day"] == day:
-                o["status"] = "fill_pending"
-                changed = True
-                self.logger.write(
-                    now_et, o["strategy"], "fill_pending",
-                    order_id=o["id"], side=o["side"], order_type=o["order_type"],
-                    ticker=o["ticker"], qty=o["qty"], target_day=day,
-                    reason="16:40까지 공식 체결가를 받지 못해 다음 날 아침 일봉으로 보정 예정",
-                )
-        if changed:
-            self.state.save()
 
     # ── ET 16:10~16:40: 일봉 갱신 → 신호 계산 → 15:45 vs 종가 대조 → report.md ─
     def step_eod_update_and_signals(self, now_et: datetime, day: str | None = None) -> None:
