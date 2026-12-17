@@ -3640,6 +3640,10 @@ _tr_run   = threading.Lock()          # 번역 작업 한 번에 하나만
 _tr_state: dict | None = None
 _tr_down: dict[str, tuple[float, str]] = {}   # 서비스 → (다시 시도할 시각, 이유)
 _HANGUL = re.compile(r"[가-힣]")
+# 하루 몫(12-18): 12-18에 Microsoft 월 상한을 18일 만에 다 써 2주 동안 번역이 멈췄다 → 이번 달 남은 글자를
+# 남은 날수로 나눈 만큼만 하루에 쓴다(안 쓴 몫은 다음 날로 넘어감). 화면 뉴스(high)는 하루 몫 전부,
+# 종목별 뉴스·지난 기사(low)는 하루 몫의 절반까지만 — 화면 뉴스가 먼저 번역되게.
+NEWS_TR_LOW_SHARE = 0.5
 
 
 def _tr_month() -> str:
@@ -3657,7 +3661,17 @@ def _tr_load() -> dict:
         _tr_state.setdefault("titles", {})
         _tr_state.setdefault("usage", {})
         _tr_state.setdefault("log", [])
+        _tr_state.setdefault("day", {})         # {"date": "YYYY-MM-DD", 서비스: 오늘 글자}
+        _tr_state.setdefault("usage_src", {})   # {월: {"news"|"stock"|"archive": 글자}} — 어디서 많이 쓰는지
     return _tr_state
+
+
+def _tr_day_cap(p: str, used_month: int) -> float:
+    """서비스 p의 오늘 몫 = (월 상한 − 이번 달 쓴 글자) ÷ 이번 달 남은 날수(오늘 포함). UTC 기준(월 집계와 같게)."""
+    now = datetime.now(timezone.utc)
+    nxt = (now.replace(day=28) + timedelta(days=4)).replace(day=1)
+    days_left = max(1, (nxt.date() - now.date()).days)
+    return max(0.0, (NEWS_TR_LIMITS[p] - used_month) / days_left)
 
 
 def _tr_save() -> None:
@@ -3665,6 +3679,7 @@ def _tr_save() -> None:
     cut = time.time() - 14 * 86400
     st["titles"] = {k: v for k, v in st["titles"].items() if v[2] >= cut}
     st["usage"] = dict(sorted(st["usage"].items())[-6:])   # 최근 6개월만
+    st["usage_src"] = dict(sorted(st.get("usage_src", {}).items())[-6:])
     st["log"] = st["log"][-30:]
     tmp = NEWS_TR_FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -3804,8 +3819,9 @@ def _tr_ready(p: str) -> str | None:
     return None
 
 
-def translate_news_titles(titles: list[str]) -> int:
-    """아직 번역 안 된 영어 제목을 번역해 저장. 새로 번역한 개수를 돌려준다. 다른 번역이 돌고 있으면 0."""
+def translate_news_titles(titles: list[str], src: str = "news") -> int:
+    """아직 번역 안 된 영어 제목을 번역해 저장. 새로 번역한 개수를 돌려준다. 다른 번역이 돌고 있으면 0.
+    src: "news"(화면 뉴스·리포트 — 하루 몫 전부) | "stock"·"archive"(종목별·지난 기사 — 하루 몫의 절반까지)."""
     if not NEWS_TR_ENABLED or not _tr_run.acquire(blocking=False):
         return 0
     try:
@@ -3827,6 +3843,20 @@ def translate_news_titles(titles: list[str]) -> int:
                 chars = sum(len(t) for t in batch)
                 with _tr_lock:
                     used = st["usage"].setdefault(_tr_month(), {}).get(p, 0)
+                    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                    if st["day"].get("date") != today:
+                        st["day"] = {"date": today}
+                    used_today = st["day"].get(p, 0)
+                cap = _tr_day_cap(p, used - used_today) * (1.0 if src == "news" else NEWS_TR_LOW_SHARE)
+                while batch and used_today + chars > cap:   # 몫에 맞게 묶음을 줄여 남은 몫까지는 쓴다
+                    chars -= len(batch.pop())
+                if not batch:
+                    # 오늘 몫을 다 씀 — 다음 서비스로(그것도 몫이 없으면 남은 제목은 내일). 하루 한 번만 알림.
+                    key = f"{today}:{p}:{src}"
+                    if st["day"].get("warned") != key:
+                        st["day"]["warned"] = key
+                        log.info(f"번역 {NEWS_TR_NAMES[p]}: 오늘 몫 {cap:,.0f}자 중 {used_today:,}자 사용 — {src} 제목은 내일로")
+                    break
                 if used + chars > NEWS_TR_LIMITS[p]:
                     _tr_down[p] = (time.time() + 3600, f"이번 달 상한 도달 ({used:,}자)")
                     log.warning(f"번역 {NEWS_TR_NAMES[p]}: 이번 달 상한 {NEWS_TR_LIMITS[p]:,}자 도달 — 다음 달까지 쉼")
@@ -3846,6 +3876,9 @@ def translate_news_titles(titles: list[str]) -> int:
                 with _tr_lock:
                     u = st["usage"].setdefault(_tr_month(), {})
                     u[p] = u.get(p, 0) + chars
+                    st["day"][p] = st["day"].get(p, 0) + chars
+                    us = st["usage_src"].setdefault(_tr_month(), {})
+                    us[src] = us.get(src, 0) + chars
                     for en, ko in zip(batch, out):
                         if ko:
                             st["titles"][en] = [ko, p, now, _TR_VER]
@@ -3867,7 +3900,8 @@ def translation_status() -> dict:
         st = _tr_load()
         u = st["usage"].get(_tr_month(), {})
         out = {"month": _tr_month(), "cached_titles": len(st["titles"]), "providers": [], "enabled": NEWS_TR_ENABLED,
-               "last": st["log"][-5:]}
+               "last": st["log"][-5:], "today": dict(st.get("day", {})),
+               "by_source": dict(st.get("usage_src", {}).get(_tr_month(), {}))}
     for p in ("ms", "google"):
         why = _tr_ready(p)
         out["providers"].append({"id": p, "name": NEWS_TR_NAMES[p], "used": u.get(p, 0),

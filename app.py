@@ -1082,20 +1082,22 @@ def sweep_news_translations():
     번역할 게 없으면 저장된 번역 사전만 보고 끝나므로 번역 글자 수는 늘지 않는다."""
     if not df.NEWS_TR_ENABLED:
         return
-    keys = ["news", "finnhub_news", "finnhub_company_news", "reports"] + \
-           [k for k in cache.keys("stock_news_") if not k.startswith("stock_news_home_")]
-    titles = [n["title"] for k in keys for n in (cache.get(k) or []) if isinstance(n, dict) and n.get("title")]
-    todo = [t for t in dict.fromkeys(titles) if df.news_needs_tr(t) and not df.news_title_ko(t)]
-    if not todo:
-        return
-    try:
-        n = df.translate_news_titles(todo)
-        if n:
-            log.info(f"번역 빠진 제목 다시 번역: {n}/{len(todo)}건")
-            _archive_fill_ko(todo)
-            _emit_queue.put(("news_update", {"translated": True}))
-    except Exception as e:
-        log.warning(f"번역 빠진 제목 다시 번역 실패: {e}")
+    # 12-18: 화면 뉴스(news)를 먼저, 종목별 뉴스(stock)는 하루 몫의 절반 안에서 — data_fetcher 하루 몫 설명
+    groups = (("news", ["news", "finnhub_news", "finnhub_company_news", "reports"]),
+              ("stock", [k for k in cache.keys("stock_news_") if not k.startswith("stock_news_home_")]))
+    for src, keys in groups:
+        titles = [n["title"] for k in keys for n in (cache.get(k) or []) if isinstance(n, dict) and n.get("title")]
+        todo = [t for t in dict.fromkeys(titles) if df.news_needs_tr(t) and not df.news_title_ko(t)]
+        if not todo:
+            continue
+        try:
+            n = df.translate_news_titles(todo, src=src)
+            if n:
+                log.info(f"번역 빠진 제목 다시 번역({src}): {n}/{len(todo)}건")
+                _archive_fill_ko(todo)
+                _emit_queue.put(("news_update", {"translated": True}))
+        except Exception as e:
+            log.warning(f"번역 빠진 제목 다시 번역 실패({src}): {e}")
 
 
 def refresh_finnhub_news():
@@ -2182,7 +2184,7 @@ def stock_news(ticker: str):
             try:
                 # 전엔 앞 10건만 번역해 '지난 30일 뉴스'에 영어 제목이 섞였다(11-28 QA) → 받은 것 전부(종목당 20건 안팎)
                 titles = [n["title"] for n in data[:60] if n.get("title")]
-                if df.translate_news_titles(titles):
+                if df.translate_news_titles(titles, src="stock"):
                     _archive_fill_ko(titles)
             except Exception as e:
                 log.warning(f"종목 뉴스 번역 실패 ({ticker}): {e}")
@@ -3836,7 +3838,7 @@ def stock_news_archive_api(ticker):
     todo = [r["title"] for r in rows if not r.get("title_ko") and df.news_needs_tr(r.get("title", ""))][:80]
     if todo and df.NEWS_TR_ENABLED:
         try:
-            if df.translate_news_titles(todo):
+            if df.translate_news_titles(todo, src="archive"):
                 _archive_fill_ko(todo)
                 rows = _archive_rows(q, (t, since))
         except Exception as e:
