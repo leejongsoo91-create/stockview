@@ -1632,13 +1632,8 @@ class UsPaperBot:
                 self.logger.write(now_et, s_, "error", day=prev,
                                   reason=f"ET {now_et.strftime('%H:%M')}까지 {prev} 확정 일봉을 못 받음 — 종가 체결·신호는 다음 실행 때, 오늘 신규 시가 매수는 건너뜀")
             self.state.data.setdefault("skip_new_buys", {})[today] = True
-            # QA53 P2: 그날이 목록에 없던 휴장일이었을 수 있다 — 그날 시가 주문은 오늘 시가로 미룬다(09:20 < 09:31 체결)
-            for o in self.state.data["pending_orders"]:
-                if o.get("status") in ("pending", "fill_pending") and o["order_type"] == "MOO" and o["target_day"] == prev:
-                    o["target_day"], o["status"] = today, "pending"
-                    self.logger.write(now_et, o["strategy"], "order_moved", order_id=o["id"], ticker=o["ticker"],
-                                      side=o["side"], from_day=prev, to_day=today,
-                                      reason="그날 확정 일봉 없음(휴장일 수 있음) — 오늘 시가로")
+            # 그날 시가 주문은 그대로 둔다 — 진짜 거래일이면 다음 확정 때 그날 확정 시가로 소급 체결되고,
+            # 휴장일이었으면 다음 확정 때 SPY 일봉에 그날만 없는 것으로 알아내 오늘 시가로 옮긴다(QA53 재검수 R1·R2)
             # QA53 P1: 포기했으면 끝난 것으로 표시 — 안 그러면 45초마다 다시 조회·오류 기록이 쌓였다.
             # 남은 종가 주문은 다음 거래일 확정 때(target_day ≤ 그날 전 거래일) 체결되고, 이날 신호만 빠진다.
             self.state.mark_step_done(prev, "finalized")
