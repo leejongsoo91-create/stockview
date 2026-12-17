@@ -14,7 +14,8 @@
 - 못 산 신호(돈·종목 수·주문 상한)를 event="missed"로 하루 종목당 1회 기록한다.
 - KIS 부담 줄이기: 후보 선별은 /api/kr-stocks(네이버 캐시) 등으로 하고,
   /api/paper/quote/<code>는 실제 주문 직전 종목에만 호출하며 동시 2종목 이하(120초 창)·같은 종목 10초 간격을 지킨다.
-- 하루 주문 상한: 단타 ①~⑤ 합 30건 + ⑥ 별도 10건, 연속 오류 5회 시 그날 중단.
+- 하루 주문 상한: 전략별 매수 각 10건(매도는 상한 없음) + 전체 주문 100건 시 새 매수 비상 정지, 연속 오류 5회 시 그날 중단.
+- 밤새 남은 당일 정리 종목(②·④, entry_day < 오늘)은 다음 거래일 08:40~08:59 시가 시장가(놓치면 09:00~15:19 정규장 시장가)로 즉시 정리.
 - 실행 시간: 평일 08:00~20:05.
 - app.py·paper.py·kis.py를 import하지 않고 기존 HTTP API만 사용한다.
 """
@@ -36,8 +37,8 @@ import requests
 CONFIG: dict = {
     "start_cash": 100_000_000,        # 새 회차 시작 자금 (1억 원 — 6전략 1억으로 변경)
     "reset_reason": "6전략 1억으로 변경",
-    "max_daily_orders": 30,           # 하루 최대 주문 건수 (단타 ①~⑤ 합산)
-    "max_daily_orders_swing": 10,     # 하루 최대 주문 건수 (⑥ 스윙 별도)
+    "max_daily_buys_per_strategy": 10,# 전략별 하루 최대 매수 건수 (①~⑥ 각각 10건, 매도는 상한 없음)
+    "max_daily_orders_total": 100,    # 하루 전체 주문(매수+매도) 비상 정지 상한 — 도달 시 새 매수만 중단
     "max_consecutive_errors": 5,      # 연속 오류 5회 시 그날 멈춤
     "max_concurrent_quotes": 2,       # 동시 /api/paper/quote 종목 상한 (2개 이하)
     "quote_focus_window_sec": 120.0,  # 서버 _pp_focus 유지 시간(2분)에 맞춘 동시 quote 창(초)
@@ -179,6 +180,7 @@ STRATEGIES = (
 )
 SWING_STRATEGIES = ("swing_accum",)
 SHORT_TERM_STRATEGIES = tuple(s for s in STRATEGIES if s not in SWING_STRATEGIES)
+INTRADAY_ONLY_STRATEGIES = ("gap_pullback", "leader_open")
 LEADER_OVERLAP_OWNERS = frozenset(("close_to_open", "flow_evening"))
 
 KST = timezone(timedelta(hours=9))
@@ -416,8 +418,8 @@ class BotState:
             "strategy_realized_pnl": {s: 0 for s in STRATEGIES}, # strategy -> 누적 실현손익(원)
             "strategy_buy_fees": {s: 0 for s in STRATEGIES},     # strategy -> 누적 매수 수수료(원)
             "seen_fill_ids": [],           # 처리 완료한 fill id
-            "daily_orders": {},            # YYYY-MM-DD -> 단타(①~⑤) 합 주문 건수
-            "daily_orders_swing": {},      # YYYY-MM-DD -> ⑥ 스윙 주문 건수
+            "daily_buys": {},              # YYYY-MM-DD -> {strategy: 당일 매수 건수}
+            "halt_buys_logged": {},        # YYYY-MM-DD -> True (전체 100건 비상 정지 halt_buys 하루 1회 기록)
             "consecutive_errors": {"day": "", "count": 0, "halted": False, "last_error": ""},
             "selected_close": {},          # YYYY-MM-DD -> ③ 후보 리스트
             "selected_leader": {},         # YYYY-MM-DD -> ④ 전날 주도주 후보 리스트
@@ -474,7 +476,7 @@ class BotState:
     def save(self):
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         for k in (
-            "daily_orders", "daily_orders_swing", "selected_close", "selected_leader",
+            "daily_buys", "halt_buys_logged", "selected_close", "selected_leader",
             "selected_flow", "gap_attempted", "close_attempted", "cond_attempted",
             "leader_attempted", "flow_attempted", "flow_repriced", "swing_attempted",
             "swing_ma", "swing_next_actions", "nxt_cache", "missed_seen",
@@ -1104,34 +1106,38 @@ class PaperBot:
             })
         return out
 
-    def _order_cap_for(self, strategy: str) -> tuple[int, str]:
-        if strategy in SWING_STRATEGIES:
-            return int(CONFIG["max_daily_orders_swing"]), "daily_orders_swing"
-        return int(CONFIG["max_daily_orders"]), "daily_orders"
-
-    def _today_order_count(self, st: dict, today: str, strategy: str) -> int:
-        _cap, key = self._order_cap_for(strategy)
+    def _today_buy_count(self, st: dict, today: str, strategy: str) -> int:
+        """그날 해당 전략의 매수 주문 건수(서버 목록 기준 vs 상태 파일 daily_buys 중 큰 값)."""
         order_strat = self.state.data["order_strategy"]
-        if strategy in SWING_STRATEGIES:
-            srv_cnt = sum(
-                1 for o in (st.get("orders") or [])
-                if o.get("day") == today and order_strat.get(str(o.get("id"))) in SWING_STRATEGIES
-            )
-        else:
-            srv_cnt = sum(
-                1 for o in (st.get("orders") or [])
-                if o.get("day") == today and order_strat.get(str(o.get("id"))) not in SWING_STRATEGIES
-            )
-        local_cnt = int(self.state.data[key].get(today, 0))
+        srv_cnt = sum(
+            1 for o in (st.get("orders") or [])
+            if o.get("day") == today
+            and o.get("side") == "buy"
+            and order_strat.get(str(o.get("id"))) == strategy
+        )
+        daily_buys = self.state.data.setdefault("daily_buys", {})
+        day_map = daily_buys.get(today)
+        if not isinstance(day_map, dict):
+            day_map = {}
+            daily_buys[today] = day_map
+        local_cnt = int(day_map.get(strategy, 0) or 0)
         cnt = max(srv_cnt, local_cnt)
-        self.state.data[key][today] = cnt
+        day_map[strategy] = cnt
         return cnt
 
-    def _bump_order_count(self, today: str, strategy: str) -> int:
-        _cap, key = self._order_cap_for(strategy)
-        cnt = int(self.state.data[key].get(today, 0)) + 1
-        self.state.data[key][today] = cnt
+    def _bump_buy_count(self, today: str, strategy: str) -> int:
+        daily_buys = self.state.data.setdefault("daily_buys", {})
+        day_map = daily_buys.get(today)
+        if not isinstance(day_map, dict):
+            day_map = {}
+            daily_buys[today] = day_map
+        cnt = int(day_map.get(strategy, 0) or 0) + 1
+        day_map[strategy] = cnt
         return cnt
+
+    def _today_total_order_count(self, st: dict, today: str) -> int:
+        """그날 모든 전략의 전체 주문(매수+매도, 서버 목록 기준) 합계."""
+        return sum(1 for o in (st.get("orders") or []) if o.get("day") == today)
 
     def _est_unit_cost(self, otype: str, limit_price: int | None, ref_price: int | None) -> float:
         if otype == "limit" and limit_price:
@@ -1177,15 +1183,37 @@ class PaperBot:
             )
             return False, st
 
-        cap, _key = self._order_cap_for(strategy)
-        cur_cnt = self._today_order_count(st, today, strategy)
-        if cur_cnt >= cap:
-            cap_label = "스윙 별도" if strategy in SWING_STRATEGIES else "단타 합"
-            msg = f"하루 주문 상한({cap}건, {cap_label}) 도달 — 추가 주문 중단"
-            self.logger.write(server_now, strategy, "skip", code=code, name=name, side=side, reason=msg)
-            if side == "buy":
+        # 파는 주문(sell)은 하루 상한에 걸리지 않는다 (손절·익절·정리·정정 모두 허용)
+        if side == "buy":
+            total_cap = int(CONFIG["max_daily_orders_total"])
+            total_cnt = self._today_total_order_count(st, today)
+            if total_cnt >= total_cap:
+                halt_logged = self.state.data.setdefault("halt_buys_logged", {})
+                if not halt_logged.get(today):
+                    halt_logged[today] = True
+                    self.logger.write(
+                        server_now, strategy, "halt_buys",
+                        total_orders=total_cnt, max_daily_orders_total=total_cap,
+                        reason=f"전체 주문 {total_cap}건 — 봇 고장 의심, 새 매수 중단",
+                    )
+                msg = f"전체 주문 {total_cap}건 비상 정지"
+                self.logger.write(
+                    server_now, strategy, "skip", code=code, name=name, side=side,
+                    total_orders=total_cnt, max_daily_orders_total=total_cap, reason=msg,
+                )
                 self._record_missed(server_now, strategy, code, name, ref_px_for_log, msg, miss_kind="daily_order_cap")
-            return False, st
+                return False, st
+
+            buy_cap = int(CONFIG["max_daily_buys_per_strategy"])
+            cur_buys = self._today_buy_count(st, today, strategy)
+            if cur_buys >= buy_cap:
+                msg = f"전략 하루 매수 상한({buy_cap}건) 도달"
+                self.logger.write(
+                    server_now, strategy, "skip", code=code, name=name, side=side,
+                    daily_buys=cur_buys, max_daily_buys=buy_cap, reason=msg,
+                )
+                self._record_missed(server_now, strategy, code, name, ref_px_for_log, msg, miss_kind="daily_order_cap")
+                return False, st
 
         # 같은 종목 중복 보유·미체결 최종 차단 (매수)
         if side == "buy":
@@ -1255,8 +1283,8 @@ class PaperBot:
         est_cost = qty * self._est_unit_cost(otype, price, est_px or None)
 
         if self.dry_run:
-            self._bump_order_count(today, strategy)
             if side == "buy":
+                self._bump_buy_count(today, strategy)
                 self._dry_spent[strategy] = self._dry_spent.get(strategy, 0.0) + est_cost
                 self._dry_owned.setdefault(code, strategy)
             self.logger.write(
@@ -1274,7 +1302,8 @@ class PaperBot:
             return False, st
 
         if status_code == 200 and body.get("order"):
-            self._bump_order_count(today, strategy)
+            if side == "buy":
+                self._bump_buy_count(today, strategy)
             o = body["order"]
             oid = o.get("id")
             if oid is not None:
@@ -1385,12 +1414,17 @@ class PaperBot:
         kr_by_code: dict[str, dict],
         take_profit_pct: float,
         stop_loss_pct: float,
+        skip_prev_day: bool = False,
     ) -> dict:
         today = server_now.strftime("%Y-%m-%d")
         positions = self._strategy_positions(strat, st)
         for pos in positions:
             if self.is_halted(today):
                 break
+            if skip_prev_day:
+                entry_day = pos.get("entry_day") or ""
+                if entry_day and entry_day < today:
+                    continue
             code, name, avg = pos["code"], pos["name"], float(pos["avg"])
             sellable = int(pos.get("sellable") or 0)
             open_orders = self._strategy_open_orders(strat, st)
@@ -1435,6 +1469,69 @@ class PaperBot:
                     f"익절 지정가 등록(평단 {avg:,.0f}원 대비 +{take_profit_pct}% → {tp_price:,}원)",
                     ref_quote=q, ref_price_hint=last,
                 )
+        return st
+
+    # ── 공용: 당일 정리 전략(②·④)의 밤샘 보유분(entry_day < 오늘) 즉시 정리 ─
+    def _flatten_overnight_intraday(
+        self,
+        strat: str,
+        st: dict,
+        server_now: datetime,
+        kr_by_code: dict[str, dict],
+    ) -> dict:
+        """② gap_pullback·④ leader_open의 전날 미청산 보유분(entry_day < 오늘)을
+        다음 거래일 08:40~08:59 시가 동시호가(놓치면 09:00~15:19 정규장) 시장가로 한 번만 정리한다."""
+        today = server_now.strftime("%Y-%m-%d")
+        hm = server_now.hour * 60 + server_now.minute
+        if parse_hm("08:40") <= hm <= parse_hm("08:59"):
+            session = "auc_open"
+        elif parse_hm("09:00") <= hm < parse_hm("15:20"):
+            session = "regular"
+        else:
+            return st
+
+        order_meta = self.state.data["order_meta"]
+        for pos in self._strategy_positions(strat, st):
+            if self.is_halted(today):
+                break
+            entry_day = pos.get("entry_day") or ""
+            if not entry_day or entry_day >= today:
+                continue
+            code, name = pos["code"], pos["name"]
+            open_sells = [
+                o for o in self._strategy_open_orders(strat, st)
+                if o.get("code") == code and o.get("side") == "sell"
+            ]
+            if session == "auc_open":
+                if open_sells:
+                    continue
+            else:
+                # 이미 overnight_fix·시장가·시가 동시호가 매도가 미체결 중이면 중복 매도 금지
+                if any(
+                    o.get("otype") == "market"
+                    or o.get("session") == "auc_open"
+                    or (order_meta.get(str(o.get("id"))) or {}).get("tag") == "overnight_fix"
+                    for o in open_sells
+                ):
+                    continue
+                for o in open_sells:
+                    _ok, st = self._cancel_order(
+                        strat, st, server_now, o,
+                        "규칙 위반 정리(전날 상한 오류로 못 판 것) 전 기존 지정가 매도 취소",
+                    )
+                pos = next((p for p in self._strategy_positions(strat, st) if p["code"] == code), pos)
+
+            sqty = int(pos.get("sellable") or 0)
+            if sqty <= 0:
+                continue
+            q = self._safe_quote(strat, server_now, code, name=name, session=session)
+            ref_px = int(pos.get("last") or (kr_by_code.get(code) or {}).get("price") or pos.get("avg") or 0) or None
+            session_label = "시가 동시호가" if session == "auc_open" else "정규장"
+            _ok, st = self._submit_order(
+                strat, st, server_now, code, name, "sell", "market", None, sqty, session,
+                f"규칙 위반 정리(전날 상한 오류로 못 판 것) — {entry_day} 보유분 {session_label} 시장가 매도",
+                ref_quote=q, ref_price_hint=ref_px, meta_tag="overnight_fix",
+            )
         return st
 
     # ── 공용: 넥스트 프리마켓 손절/익절 감시 (③·⑤ 공용) ─────────────────────
@@ -1848,6 +1945,10 @@ class PaperBot:
         cfg = CONFIG[strat]
         today = server_now.strftime("%Y-%m-%d")
         hm = server_now.hour * 60 + server_now.minute
+
+        # ⓪ 밤새 남은 전날 보유분(entry_day < 오늘) 최우선 정리 (08:40~08:59 시가 / 09:00~15:19 정규장)
+        st = self._flatten_overnight_intraday(strat, st, server_now, kr_by_code)
+
         open_orders = self._strategy_open_orders(strat, st)
         positions = self._strategy_positions(strat, st)
         held_codes = {p["code"] for p in positions}
@@ -1997,21 +2098,28 @@ class PaperBot:
             for o in [x for x in self._strategy_open_orders(strat, st) if x.get("side") == "buy"]:
                 _ok, st = self._cancel_order(strat, st, server_now, o, f"진입 시간({cfg['entry_end']}) 종료로 미체결 매수 취소")
 
-        # ③ 정규장 보유 종목 익절(+4% 지정가) + 손절(-2% 시장가) 감시
+        # ③ 정규장 보유 종목 익절(+4% 지정가) + 손절(-2% 시장가) 감시 (전일 잔고는 ⓪에서 정리하므로 제외)
         if parse_hm("09:00") <= hm < parse_hm(cfg["flatten_start"]):
             st = self._monitor_tp_sl_regular(
                 strat, st, server_now, kr_by_code,
                 take_profit_pct=float(cfg["take_profit_pct"]),
                 stop_loss_pct=float(cfg["stop_loss_pct"]),
+                skip_prev_day=True,
             )
 
         # ④ 15:10~15:19: 이 전략의 미체결 전부 취소 + 이 전략 보유 잔고 시장가 전량 정리
         if parse_hm(cfg["flatten_start"]) <= hm < parse_hm("15:20"):
+            order_meta = self.state.data["order_meta"]
             for o in self._strategy_open_orders(strat, st):
+                if (order_meta.get(str(o.get("id"))) or {}).get("tag") == "overnight_fix":
+                    continue
                 _ok, st = self._cancel_order(strat, st, server_now, o, f"{cfg['flatten_deadline']} 전 당일 정리: 미체결 취소")
             for pos in self._strategy_positions(strat, st):
                 if self.is_halted(today):
                     break
+                entry_day = pos.get("entry_day") or ""
+                if entry_day and entry_day < today:
+                    continue
                 code, name = pos["code"], pos["name"]
                 sqty = int(pos.get("sellable") or 0)
                 if sqty <= 0:
@@ -2284,6 +2392,10 @@ class PaperBot:
         cfg = CONFIG[strat]
         today = server_now.strftime("%Y-%m-%d")
         hm = server_now.hour * 60 + server_now.minute
+
+        # ⓪ 밤새 남은 전날 보유분(entry_day < 오늘) 최우선 정리 (08:40~08:59 시가 / 09:00~15:19 정규장)
+        st = self._flatten_overnight_intraday(strat, st, server_now, kr_by_code)
+
         open_orders = self._strategy_open_orders(strat, st)
         positions = self._strategy_positions(strat, st)
         held_codes = {p["code"] for p in positions}
@@ -2385,21 +2497,28 @@ class PaperBot:
                             active_slots += 1
                             open_buy_codes.add(code)
 
-        # ② 정규장(09:00~15:09): +4% 지정가 익절 / -2% 시장가 손절
+        # ② 정규장(09:00~15:09): +4% 지정가 익절 / -2% 시장가 손절 (전일 잔고는 ⓪에서 정리하므로 제외)
         if parse_hm("09:00") <= hm < parse_hm(cfg["flatten_start"]):
             st = self._monitor_tp_sl_regular(
                 strat, st, server_now, kr_by_code,
                 take_profit_pct=float(cfg["take_profit_pct"]),
                 stop_loss_pct=float(cfg["stop_loss_pct"]),
+                skip_prev_day=True,
             )
 
         # ③ 15:10~15:19: 미체결 취소 + 보유 잔고 시장가 전량 정리
         if parse_hm(cfg["flatten_start"]) <= hm < parse_hm("15:20"):
+            order_meta = self.state.data["order_meta"]
             for o in self._strategy_open_orders(strat, st):
+                if (order_meta.get(str(o.get("id"))) or {}).get("tag") == "overnight_fix":
+                    continue
                 _ok, st = self._cancel_order(strat, st, server_now, o, f"{cfg['flatten_deadline']} 전 당일 정리: 미체결 취소")
             for pos in self._strategy_positions(strat, st):
                 if self.is_halted(today):
                     break
+                entry_day = pos.get("entry_day") or ""
+                if entry_day and entry_day < today:
+                    continue
                 code, name = pos["code"], pos["name"]
                 sqty = int(pos.get("sellable") or 0)
                 if sqty <= 0:
