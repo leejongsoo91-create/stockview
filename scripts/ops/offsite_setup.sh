@@ -21,13 +21,13 @@ step() { echo; echo "== $*"; }
 step "1) backup_home.py 최신으로 (문법 확인 뒤, 이전 것은 .prev)"
 curl -fsS -o /root/backup_home.new "$RAW/scripts/backup_home.py"
 python3 -I -c 'import ast;ast.parse(open("/root/backup_home.new",encoding="utf-8").read())'
-cp -p /opt/sv-backup/backup_home.py /opt/sv-backup/backup_home.py.prev
+[[ -f /opt/sv-backup/backup_home.py.prev ]] || cp -p /opt/sv-backup/backup_home.py /opt/sv-backup/backup_home.py.prev   # 다시 실행해도 처음 원본을 지킴
 cat /root/backup_home.new > /opt/sv-backup/backup_home.py
 echo "문법 OK · 바꿈"
 
 step "2) rclone 설치"
 command -v rclone >/dev/null || apt-get install -y rclone >/dev/null
-rclone version | head -1
+rclone version 2>/dev/null | head -1 || true   # head가 먼저 닫아도(pipefail) 멈추지 않게
 
 step "3) rclone 설정 (구글 drive.file + 암호화 crypt)"
 if [[ -s "$CONF" ]]; then
@@ -55,8 +55,9 @@ tok = d.get("token", d)
 print(tok if isinstance(tok, str) else json.dumps(tok, separators=(",", ":")))
 EOF
 )"
-  P1="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40)"
-  P2="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40)"
+  # 파이프 중간에 끊는 head는 pipefail에서 스크립트를 멈추므로 python으로 만든다
+  P1="$(python3 -I -c 'import secrets,string;a=string.ascii_letters+string.digits;print("".join(secrets.choice(a) for _ in range(40)))')"
+  P2="$(python3 -I -c 'import secrets,string;a=string.ascii_letters+string.digits;print("".join(secrets.choice(a) for _ in range(40)))')"
   umask 077
   cat > "$CONF" <<EOF
 [gdrive]
@@ -113,7 +114,7 @@ WantedBy=timers.target
 U
 systemctl daemon-reload
 systemctl enable --now sv-backup-offsite.timer
-systemctl list-timers 'sv-backup-*' --no-pager | head -4
+systemctl list-timers 'sv-backup-*' --no-pager | head -4 || true
 
 step "6) 지금 한 번: 받기(pull) → 집 밖 올리기(offsite)"
 systemctl start sv-backup-pull || echo "⚠️ pull 실패 — journalctl -u sv-backup-pull -n 20"
