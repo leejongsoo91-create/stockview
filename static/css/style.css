@@ -2975,6 +2975,7 @@ body.light-theme #screener-table thead th, body.light-theme .info-section-title 
 .mc-tbl td { padding: 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
 .mc-tbl .num { text-align: right; white-space: nowrap; } .mc-tbl .up { color: var(--up); } .mc-tbl .down { color: var(--down); }
 .mc-desc { font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+.mc-live { font-size: 11px; color: var(--text); margin-top: 2px; font-variant-numeric: tabular-nums; }   /* 매크로 「지금」 실시간 값 (보고서6) */
 .mc-row { cursor: pointer; } .mc-row:hover td, .mc-row.open td { background: var(--bg-input); }
 .mc-go { display: inline-block; width: 6px; height: 6px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(45deg); margin: 0 3px 3px 4px; transition: transform .15s; }
 .mc-row.open .mc-go { transform: rotate(-135deg); margin-bottom: -1px; }

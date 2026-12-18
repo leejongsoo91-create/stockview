@@ -1802,6 +1802,10 @@ else:
     _scheduler.add_job(refresh_finnhub_news,    "interval", minutes=10, id="finnhub_news")
     _scheduler.add_job(refresh_dynamic_indices, "interval", weeks=1,    id="dyn_indices")
     _scheduler.add_job(refresh_fear_greed,      "interval", minutes=30, id="fear_greed")
+    _scheduler.add_job(lambda: refresh_macro(), "interval", hours=1,    id="macro", name="refresh_macro",   # 함수가 아래에 있어 lambda
+                       next_run_time=datetime.now() + timedelta(seconds=90))   # 매크로 지표 미리 받기 (보고서6)
+    _scheduler.add_job(lambda: refresh_market_daily_views(), "interval", minutes=50, id="market_daily_views", name="refresh_market_daily_views",
+                       next_run_time=datetime.now() + timedelta(seconds=120))   # 홈 📊 일별 거래 내용 미리 받기 (보고서6)
     for _slot, _t in _US_SNAPS:   # 미국 시장 누적 거래량·거래대금: 프리 끝·정규장 끝·애프터 끝 (11-21)
         _scheduler.add_job(record_us_market_flow, "cron", day_of_week="mon-fri", hour=_t // 60, minute=_t % 60,
                            timezone="America/New_York", id=f"market_flow_us_{_slot}", args=[_slot])
@@ -3333,31 +3337,41 @@ MACRO_CHART = {"DGS10": "^TNX", "VIXCLS": "^VIX", "DTWEXBGS": "DX-Y.NYB", "DCOIL
 @app.route("/api/macro-series/<sid>")
 def macro_series_api(sid):
     """매크로 지표 하나의 약 3년 시계열 [[날짜, 값]] — /api/macro가 받아 둔 것을 쓴다."""
-    hist = (cache.get("macro_hist") or {}).get(sid)
-    if hist is None:
-        macro_api()
-        hist = (cache.get("macro_hist") or {}).get(sid)
+    hist = ((_macro_full() or {}).get("hist") or {}).get(sid)
     return jsonify(hist or [])
 
 
-@app.route("/api/macro")
-def macro_api():
-    """매크로 지표 — 미국 FRED(금리·장단기 금리차·VIX·하이일드 스프레드·달러·유가·CPI·실업률)·한국 ECOS(기준금리·국고채·원달러). 6시간 캐시."""
-    hit = cache.get_fresh("macro")
-    if hit is not None:
-        return jsonify(hit)
-    items = []
-    for sid, name, unit, freq, desc, risk in df.MACRO_FRED:
-        it = _macro_item(df.fetch_fred(sid), freq, yoy=(sid == "CPIAUCSL"))
+MACRO_FILE = os.path.join(os.path.dirname(__file__), "data", "macro_cache.json")
+# 매크로 지표 ↔ 홈 지수 실시간 시세 (보고서6) — FRED·ECOS는 하루~일주일 늦은 값이라 지금 시세를 옆에 같이.
+# 달러 지수 DTWEXBGS(넓은 달러, 약 120)는 DXY(약 100)와 다른 지수라 넣지 않는다
+MACRO_LIVE = {"VIXCLS": "VIX", "DGS10": "10Y Yield", "DCOILWTICO": "WTI Crude", "731Y001": "USD/KRW"}
+_macro_lock = threading.Lock()
+
+
+def _build_macro(prev: dict | None = None) -> dict | None:
+    """FRED·ECOS를 받아 매크로 묶음을 만든다. 지표 하나를 못 받으면 지난 값(prev)을 그대로 — 창이 비지 않게 (보고서6)."""
+    old = {x["id"]: x for x in (prev or {}).get("items") or []}
+    old_hist = (prev or {}).get("hist") or {}
+    items, hist = [], {}
+    src = [(sid, name, unit, desc, risk, "FRED", "미국", lambda sid=sid, freq=freq: _macro_item(df.fetch_fred(sid), freq, yoy=(sid == "CPIAUCSL")))
+           for sid, name, unit, freq, desc, risk in df.MACRO_FRED]
+    src += [(code, name, unit, desc, "up" if code == "731Y001" else "", "ECOS", "한국", lambda code=code, item=item, cyc=cyc: _macro_item(df.fetch_ecos(code, item, cyc), "d"))
+            for code, item, cyc, name, unit, desc in df.MACRO_ECOS]
+    for sid, name, unit, desc, risk, s_name, group, get in src:
+        try:
+            it = get()
+        except Exception as e:
+            log.warning(f"매크로 {sid} 받기 실패: {e}")
+            it = None
         if it:
-            items.append(dict(it, id=sid, name=name, unit=unit, desc=desc, risk=risk, src="FRED", group="미국"))
-    for code, item, cyc, name, unit, desc in df.MACRO_ECOS:
-        it = _macro_item(df.fetch_ecos(code, item, cyc), "d")
-        if it:
-            items.append(dict(it, id=code, name=name, unit=unit, desc=desc, risk="up" if code == "731Y001" else "", src="ECOS", group="한국"))
-    cache.set("macro_hist", {x["id"]: x.pop("hist") for x in items}, ttl=6 * 3600)
-    for x in items:
-        x["chart"] = MACRO_CHART.get(x["id"])
+            hist[sid] = it.pop("hist")
+            items.append(dict(it, id=sid, name=name, unit=unit, desc=desc, risk=risk, src=s_name, group=group, chart=MACRO_CHART.get(sid)))
+        elif sid in old:
+            items.append(dict(old[sid], stale=True))       # 못 받음 — 지난 값 (화면에 기준일이 그대로 보임)
+            if sid in old_hist:
+                hist[sid] = old_hist[sid]
+    if not items:
+        return None
     # 한눈에 위험 신호 (일반적인 기준 — 투자 조언 아님)
     g = {x["id"]: x for x in items}
     flags = []
@@ -3367,9 +3381,65 @@ def macro_api():
         flags.append(f"VIX {g['VIXCLS']['last']:.1f} (불안)")
     if g.get("BAMLH0A0HYM2", {}).get("last", 0) >= 5:
         flags.append("하이일드 스프레드 5%p 이상")
-    out = {"items": items, "flags": flags, "at": int(time.time())}
-    cache.set("macro", out, ttl=6 * 3600 if items else 600)
-    return jsonify(out)
+    return {"items": items, "flags": flags, "at": int(time.time()), "hist": hist}
+
+
+def _macro_load_file() -> dict | None:
+    try:
+        with open(MACRO_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if d.get("items") else None
+    except (OSError, ValueError):
+        return None
+
+
+def refresh_macro() -> dict | None:
+    """1시간마다 서버가 미리 받아 두고 파일에도 저장 — 창은 받아 둔 것만 보여 줘 항상 바로 뜬다 (보고서6).
+    서버를 다시 켜도 파일에서 바로 읽고, 받기에 실패하면 지난 값을 그대로 둔다."""
+    with _macro_lock:
+        prev = cache.get("macro_full") or _macro_load_file()
+        d = _build_macro(prev)
+        if not d:
+            return prev
+        cache.set("macro_full", d, ttl=7 * 24 * 3600)
+        try:
+            tmp = MACRO_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(d, f, ensure_ascii=False)
+            os.replace(tmp, MACRO_FILE)
+        except OSError as e:
+            log.warning(f"매크로 파일 저장 실패: {e}")
+        return d
+
+
+def _macro_full() -> dict | None:
+    d = cache.get("macro_full")
+    if d is None:
+        d = _macro_load_file()
+        if d:
+            cache.set("macro_full", d, ttl=7 * 24 * 3600)
+            threading.Thread(target=refresh_macro, daemon=True).start()   # 파일 값 먼저 보여 주고 뒤에서 새로
+        else:
+            d = refresh_macro()                                            # 처음 한 번만 기다림
+    return d
+
+
+@app.route("/api/macro")
+def macro_api():
+    """매크로 지표 — 미국 FRED(금리·장단기 금리차·VIX·하이일드 스프레드·달러·유가·CPI·실업률)·한국 ECOS(기준금리·국고채·원달러).
+    서버가 1시간마다 미리 받아 둔 것(파일에도 저장)을 바로 준다 + 실시간 시세가 있는 지표는 지금 값(live) (보고서6)."""
+    d = _macro_full()
+    if not d:
+        return jsonify({"items": [], "flags": [], "at": 0})
+    idx = {x.get("name"): x for x in (cache.get("indices") or []) if isinstance(x, dict)}
+    items = []
+    for x in d["items"]:
+        x = dict(x)
+        lv = idx.get(MACRO_LIVE.get(x["id"], ""))
+        if lv and lv.get("value") is not None:
+            x["live"] = {"value": lv["value"], "change": lv.get("change"), "change_pct": lv.get("change_pct")}
+        items.append(x)
+    return jsonify({"items": items, "flags": d.get("flags") or [], "at": d.get("at")})
 
 
 # ── 미국 종목 실적 (11-25) ─────────────────────────────────────────────────────
@@ -4362,6 +4432,21 @@ def stock_daily_api(ticker):
     amt = [r["date"] for r in rows if r.get("amount")]
     return jsonify({"ticker": t, "market": "US", "rows": rows, "amount_source": "naver",
                     "amount_since": min(amt) if amt else None})
+
+
+def refresh_market_daily_views():
+    """홈 📊 일별 거래 내용 창이 쓰는 국내 지수 일별·투자자별 일별을 50분마다 미리 받아 둔다(캐시 1시간) — 창이 바로 뜨게 (보고서6).
+    받기에 실패하면 지난 값을 그대로 둔다."""
+    for market in ("KOSPI", "KOSDAQ"):
+        try:
+            daum = df.fetch_kr_market_history_daum(market, 500)
+            if daum:
+                cache.set(f"market_hist_daum_{market}", daum, ttl=3600)
+            rows = df.fetch_kr_investor_days(market, 300)
+            if rows:
+                cache.set(f"inv_days_{market}", rows, ttl=3600)
+        except Exception as e:
+            log.warning(f"일별 거래 내용 미리 받기 실패 {market}: {e}")
 
 
 @app.route("/api/market-flow")

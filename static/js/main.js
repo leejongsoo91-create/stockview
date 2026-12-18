@@ -2627,14 +2627,14 @@ async function openMacroModal() {
   const pos = it => it.hi > it.lo ? Math.round((it.last - it.lo) / (it.hi - it.lo) * 100) : 50;
   const rows = g => d.items.filter(x => x.group === g).map(it => `<tr class="mc-row" data-id="${_escHtml(it.id)}" data-chart="${_escHtml(it.chart || '')}" data-unit="${_escHtml(it.unit || '')}" title="눌러서 자세한 설명과 3년 그래프 펼치기">
       <td><b>${_escHtml(it.name)}</b> <i class="mc-go" aria-hidden="true"></i>${it.chart ? ` <button type="button" class="mc-chart-btn" data-chart="${_escHtml(it.chart)}" title="차트 탭에서 시세 차트 보기 (${_escHtml(it.chart)})">📈 차트</button>` : ''}<div class="mc-desc">${_escHtml(it.desc)}</div></td>
-      <td class="num"><b>${fmt(it.last, it.unit)}</b><div class="mc-desc">${_escHtml(String(it.date).slice(2))}</div></td>
+      <td class="num"><b>${fmt(it.last, it.unit)}</b><div class="mc-desc">${_escHtml(String(it.date).slice(2))}${it.stale ? ' · 새로 못 받음' : ''}</div>${it.live ? `<div class="mc-live" title="홈 지수 실시간 시세 (장이 끝났으면 마지막 값)">지금 ${fmt(it.live.value, it.unit)}</div>` : ''}</td>
       <td class="num">${chg(it.w1, it)}</td><td class="num">${chg(it.m1, it)}</td>
       <td>${spark(it)}<div class="mc-range"><i style="left:${pos(it)}%"></i></div><div class="mc-desc">1년 ${fmt(it.lo, it.unit)} ~ ${fmt(it.hi, it.unit)}</div></td></tr>`).join('');
   const head = '<thead><tr><th>지표</th><th class="num">최근</th><th class="num">1주 변화</th><th class="num">1개월 변화</th><th>1년 흐름·범위</th></tr></thead>';
   body.innerHTML = `${(d.flags || []).length ? `<div class="mc-flags">⚠️ 위험 신호: ${d.flags.map(_escHtml).join(' · ')}</div>` : '<div class="mc-flags ok">눈에 띄는 위험 신호 없음 (금리 역전·VIX 25↑·하이일드 5%p↑ 기준)</div>'}
     <div class="mc-h">🇺🇸 미국</div><table class="mc-tbl">${head}<tbody>${rows('미국')}</tbody></table>
     <div class="mc-h">🇰🇷 한국</div><table class="mc-tbl">${head}<tbody>${rows('한국')}</tbody></table>
-    <p class="vt-note">지표 줄을 누르면 자세한 설명과 3년 그래프가 펼쳐져요 · 📈 차트 = 이 창 위에 시세 차트(닫으면 다시 여기로)(10년물 ^TNX·VIX·달러 지수 DXY·WTI 선물·원/달러). 변화 색: 위험이 커지는 방향 = 빨강, 줄어드는 방향 = 초록 (방향이 정해지지 않은 지표는 무색). 물가는 전년 같은 달 대비 %. 6시간마다 새로.</p>`;
+    <p class="vt-note">지표 줄을 누르면 자세한 설명과 3년 그래프가 펼쳐져요 · 📈 차트 = 이 창 위에 시세 차트(닫으면 다시 여기로)(10년물 ^TNX·VIX·달러 지수 DXY·WTI 선물·원/달러). 변화 색: 위험이 커지는 방향 = 빨강, 줄어드는 방향 = 초록 (방향이 정해지지 않은 지표는 무색). 물가는 전년 같은 달 대비 %. 「최근」은 발표 기준일 값(FRED·ECOS는 하루~일주일 늦게 나옴), 「지금」은 실시간 시세. 서버가 1시간마다 새로 받아 둠.</p>`;
   body.querySelectorAll('.mc-row').forEach(tr => tr.addEventListener('click', () => _macroRowClick(tr)));
   body.querySelectorAll('.mc-chart-btn').forEach(btn => btn.addEventListener('click', e => {
     e.stopPropagation();

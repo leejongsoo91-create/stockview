@@ -1490,7 +1490,23 @@ function _bindPeriodEvents() {
 // 거래대금은 실제 값만 — 국내 = 다음 금융 종목 일별(KRX), 미국 = 11-23부터 쌓은 네이버 실제 체결 금액(정규장).
 // 추정치(대표가×거래량)는 쓰지 않는다 → 미국은 쌓이기 전 날짜가 비어 있고, 쌓인 날이 5일 미만이면 거래량 그래프가 기본.
 const _vt = { days: 20, by: null, ticker: null, rows: null, amtDays: 0, at: 0 };
-let _dqInfo = null;   // renderStockInfo가 채움 (현재 종목의 시세·시총·PER 등)
+let _dqInfo = null;
+// 일별 시세 미리 받기 (보고서6) — 차트에서 종목을 열면 뒤에서 받아 둬 📋 버튼을 누르면 바로 뜬다
+const _vtFresh = t => _vt.ticker === t && _vt.rows && Date.now() - _vt.at <= 5 * 60 * 1000;
+let _vtPending = null;   // {t, p} 받는 중인 요청 (같은 종목 두 번 안 받게)
+function _vtLoad(t) {
+  if (_vtFresh(t)) return Promise.resolve();
+  if (_vtPending && _vtPending.t === t) return _vtPending.p;
+  const p = api(`/api/stock-daily/${encTk(t)}`).then(d => {
+    if (_currentTicker !== t) return;
+    _vt.ticker = t; _vt.at = Date.now();
+    _vt.rows = (d.rows || []).filter(r => r.close).map(r => ({ ...r, time: r.date }));
+    _vt.amtDays = _vt.rows.filter(r => r.amount).length;
+    _vt.by = _vt.amtDays >= 5 ? 'amt' : 'vol';
+  }).finally(() => { if (_vtPending && _vtPending.p === p) _vtPending = null; });
+  _vtPending = { t, p };
+  return p;
+}   // renderStockInfo가 채움 (현재 종목의 시세·시총·PER 등)
 async function _openVolTrend() {
   const t = _currentTicker;
   if (!t) return;
@@ -1499,15 +1515,11 @@ async function _openVolTrend() {
   const isKr = _isKrStock(t);
   document.getElementById('vt-modal-sub').textContent = `${t}${name && name !== '…' ? ' · ' + name : ''} · ${isKr ? 'KRX' : '미국'} 정규장 기준`;
   ov.hidden = false;
-  if (_vt.ticker !== t || !_vt.rows || Date.now() - _vt.at > 5 * 60 * 1000) {
+  if (!_vtFresh(t)) {
     body.innerHTML = '<div class="vt-empty">불러오는 중…</div>';
     try {
-      const d = await api(`/api/stock-daily/${encTk(t)}`);
+      await _vtLoad(t);
       if (_currentTicker !== t) return;
-      _vt.ticker = t; _vt.at = Date.now();
-      _vt.rows = (d.rows || []).filter(r => r.close).map(r => ({ ...r, time: r.date }));
-      _vt.amtDays = _vt.rows.filter(r => r.amount).length;
-      _vt.by = _vt.amtDays >= 5 ? 'amt' : 'vol';
     } catch {
       body.innerHTML = '<div class="vt-empty">일별 시세를 불러오지 못했습니다.</div>';
       return;
@@ -1672,6 +1684,7 @@ async function loadChart(ticker) {
   document.getElementById('chart-input').value = ticker;
   if (typeof paperOnChart === 'function') paperOnChart(ticker);   // 💹 모의투자 모드: 차트 옆 주문창 종목 바꾸기 (11-26)
   flowOnChart(ticker);   // 📊 국내 종목이면 차트 아래 실시간 수급 (11-28)
+  if (!_isIndex(ticker)) setTimeout(() => { if (_currentTicker === ticker) _vtLoad(ticker).catch(() => {}); }, 1500);   // 📋 일별 시세 미리 받기 (보고서6) — 차트 요청 먼저
 
   // 헤더 초기화
   const _idxNm = _isIndex(ticker) ? _indexNameOf(ticker) : null;
