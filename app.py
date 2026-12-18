@@ -2687,6 +2687,7 @@ try:
     _PP_HELD_SEC = max(0.0, float(os.environ.get("STOCKVIEW_PAPER_HELD_SEC", "0") or 0))
 except ValueError:
     _PP_HELD_SEC = 0.0
+_pp_held_wait = [0.0, 0]                    # [다음까지 기다릴 초, 돌아가며 시작할 위치]
 _pp_rt = None
 _pp_seen: dict[tuple, tuple] = {}     # (종목, 거래소) → (체결 계산에 마지막으로 쓴 체결 HHMMSS, 그 초에 쓴 건수) — 같은 체결 두 번 안 쓰기
 _pp_gap = {"day": "", "count": 0}     # 조회 빈틈 하루 횟수(메모리)
@@ -2953,13 +2954,19 @@ def _paper_loop():
             elif code and t - last["focus"] >= (1.5 if op else 30):
                 last["focus"] = t
                 _pp_rest_focus(code, venue)
-            # 보유 종목 최근 체결 — 몇 초마다 그 사이 난 체결을 다 받는다(손절이 사이 저가도 보게, 보고서5).
-            # 종목이 많으면 간격을 늘려 KIS 조회를 초당 약 2.5번 이하로
-            if _PP_HELD_SEC and op:
+            # 보유 종목 최근 체결 — 몇 초마다 그 사이 난 체결을 받는다(손절이 사이 저가도 보게, 보고서5).
+            # QA56 P2: KIS 조회는 한 잠금에 0.35초 간격이라 — 한 번에 최대 6종목씩 돌아가며, 다음까지 max(설정, 0.8초×이번 종목 수)
+            # (동시호가 처리·보는 종목·봇 조회가 밀리지 않게), 봇이 손절을 보는 08:00~15:20에만
+            if _PP_HELD_SEC and op and 800 <= now.hour * 100 + now.minute < 1520 and t - last["held_fast"] >= _pp_held_wait[0]:
+                last["held_fast"] = t
                 held = sorted({p["code"] for p in PAPER.state().get("positions") or []} - ({code} if code else set()))
-                if held and t - last["held_fast"] >= max(_PP_HELD_SEC, len(held) * 0.4):
-                    last["held_fast"] = t
-                    for h_code in held:
+                _pp_held_wait[0] = _PP_HELD_SEC
+                if held:
+                    k = _pp_held_wait[1] % len(held)
+                    batch = (held[k:] + held[:k])[:6]
+                    _pp_held_wait[1] = k + len(batch)
+                    _pp_held_wait[0] = max(_PP_HELD_SEC, len(batch) * 0.8)   # 한 종목은 (종목 수/6)×이 간격마다
+                    for h_code in batch:
                         hs = _pp_auto(h_code, now)
                         s_def = paper.SESSIONS.get(hs) if hs else None
                         if s_def and s_def[3] == "cont":
