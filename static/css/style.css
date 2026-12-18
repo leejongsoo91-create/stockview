@@ -330,10 +330,13 @@ main { padding: 0 20px 20px calc(20px + var(--side-w)); max-width: calc(1840px +
 @media (prefers-reduced-motion: reduce) { .msb-live-dot { animation: none; } }
 /* 📊 시장 거래 버튼 (11-18) — 상태 줄 오른쪽 끝 */
 .mf-btn {
-  background: var(--bg-input); border: 1px solid var(--border); border-radius: 12px; color: var(--muted);
-  font-size: 11px; font-weight: 600; padding: 2px 10px; cursor: pointer; white-space: nowrap;
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-card)); border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: 14px; color: var(--accent);
+  font-size: 12px; font-weight: 700; padding: 3px 11px; cursor: pointer; white-space: nowrap;
+  transition: background .2s, border-color .2s;
 }
-.mf-btn:hover { border-color: var(--accent); color: var(--accent); }
+/* 12-18: 회색이라 눈에 안 들어온다(사용자) → 파란 테두리·글씨 */
+.mf-btn:hover, .mf-btn:focus-visible { background: color-mix(in srgb, var(--accent) 20%, var(--bg-card)); border-color: var(--accent); outline: none; }
 .mf-notice { font-size: 12px; color: var(--muted); background: var(--bg-input); border-radius: 8px; padding: 8px 12px; line-height: 1.5; }
 .vt-chart rect.mf-bar { fill: var(--accent); opacity: .55; }
 .vt-chart rect.mf-bar-pre   { fill: var(--muted); opacity: .45; }   /* 미국 프리 (11-21) */
