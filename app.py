@@ -2682,6 +2682,11 @@ _pp_lock = threading.Lock()
 _pp_focus = {"code": None, "name": "", "session": None, "at": 0.0}
 _pp_q: dict[str, dict] = {}          # 종목 → {book, trade, ticks(deque), venue}
 _PP_WS = os.environ.get("STOCKVIEW_KIS_WS", "").strip() == "1"
+# 보유 종목 최근 체결을 몇 초마다 받을지 (0=끔, 예전처럼 30초 현재가만). 봇 시험 서버(5002)만 켠다 — 보고서5
+try:
+    _PP_HELD_SEC = max(0.0, float(os.environ.get("STOCKVIEW_PAPER_HELD_SEC", "0") or 0))
+except ValueError:
+    _PP_HELD_SEC = 0.0
 _pp_rt = None
 _pp_seen: dict[tuple, tuple] = {}     # (종목, 거래소) → (체결 계산에 마지막으로 쓴 체결 HHMMSS, 그 초에 쓴 건수) — 같은 체결 두 번 안 쓰기
 _pp_gap = {"day": "", "count": 0}     # 조회 빈틈 하루 횟수(메모리)
@@ -2924,7 +2929,7 @@ def _paper_loop():
     if _PP_WS:
         _pp_rt = kis.Realtime(_pp_on_data)
         threading.Thread(target=_pp_rt.run, daemon=True, name="kis-ws").start()
-    last = {"focus": 0.0, "others": 0.0, "expire": 0.0, "equity": 0.0, "acct": 0.0, "held": 0.0}
+    last = {"focus": 0.0, "others": 0.0, "expire": 0.0, "equity": 0.0, "acct": 0.0, "held": 0.0, "held_fast": 0.0}
     while True:
         try:
             now = paper.now_kst()
@@ -2948,6 +2953,17 @@ def _paper_loop():
             elif code and t - last["focus"] >= (1.5 if op else 30):
                 last["focus"] = t
                 _pp_rest_focus(code, venue)
+            # 보유 종목 최근 체결 — 몇 초마다 그 사이 난 체결을 다 받는다(손절이 사이 저가도 보게, 보고서5).
+            # 종목이 많으면 간격을 늘려 KIS 조회를 초당 약 2.5번 이하로
+            if _PP_HELD_SEC and op:
+                held = sorted({p["code"] for p in PAPER.state().get("positions") or []} - ({code} if code else set()))
+                if held and t - last["held_fast"] >= max(_PP_HELD_SEC, len(held) * 0.4):
+                    last["held_fast"] = t
+                    for h_code in held:
+                        hs = _pp_auto(h_code, now)
+                        s_def = paper.SESSIONS.get(hs) if hs else None
+                        if s_def and s_def[3] == "cont":
+                            _pp_feed_trades(h_code, s_def[4])
             # 다른 종목 미체결 (연속 매매) — 10초마다 현재가로
             if t - last["others"] >= 10:
                 last["others"] = t
@@ -3119,6 +3135,9 @@ def user_data_put(key: str):
 @app.route("/api/paper/state")
 def paper_state_api():
     st = PAPER.state()
+    for p in st.get("positions") or []:            # 넥스트 종목인지(이미 알면) — 봇이 08:00 첫 판단부터 조회 없이 (보고서5)
+        v = cache.get_fresh(f"pp_nx_{p['code']}")
+        p["nxt"] = None if v is None else bool(v)
     st.update(sessions=_pp_sessions_now(), default_session=_pp_default_session(), now=paper.now_kst().strftime("%Y-%m-%d %H:%M:%S"),
               all_sessions=[{"id": k, "name": v[0], "start": v[1], "end": v[2], "kind": v[3]} for k, v in paper.SESSIONS.items()],
               feed="실시간" if _pp_rt else "1.5초 조회", feed_status=_pp_rt.status if _pp_rt else ("KIS 연결" if kis.enabled() else "KIS 키 없음"))

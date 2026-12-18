@@ -180,6 +180,7 @@ class Paper:
         self.last_price: dict[str, int] = {}     # 종목 → 마지막 체결가 (평가용)
         self.last_at: dict[str, float] = {}      # 종목 → 그 값을 받은 시각 (오래되면 평가 기록 안 함)
         self._auc_done: set = set()              # (날짜, 'open'|'close', 종목) — 동시호가 체결 처리 끝남
+        self.recent_px: dict[str, list] = {}     # 종목 → 최근 120초 실제 체결 [(체결 시각 초, 가격)] — 봇 손절이 그 사이 저가를 보게 (보고서5)
 
     def mark(self, code: str, price) -> None:
         """방금 받은 현재가."""
@@ -529,11 +530,21 @@ class Paper:
                         break
         return fills
 
+    def low_since(self, code: str, since: float) -> int | None:
+        """since(초) 뒤에 난 실제 체결 중 가장 낮은 가격 (없으면 None)."""
+        xs = [p for a, p in self.recent_px.get(code) or [] if a >= since]
+        return min(xs) if xs else None
+
     def on_trade(self, code: str, venue: str, price: float, vol: int, kind: str = "cont", at: float | None = None) -> list:
         """실제 체결이 들어왔을 때. kind: cont(연속)·open(9시 첫 체결)·close(종가 확정).
         at = 그 체결이 난 시각(초). 주문보다 먼저 난 체결로는 그 주문을 체결하지 않는다 (12-03 QA)."""
         price = int(price)
         self.mark(code, price)
+        if kind == "cont" and price > 0:
+            t_now = time.time()
+            rp = [x for x in self.recent_px.get(code) or [] if t_now - x[0] <= 120]
+            rp.append((at if at is not None else t_now, price))
+            self.recent_px[code] = rp
         fills, now = [], now_kst()
         day0 = now.replace(hour=0, minute=0, second=0, microsecond=0)
         t_open, t_close = (day0 + timedelta(hours=9)).timestamp(), (day0 + timedelta(hours=15, minutes=30)).timestamp()
@@ -609,7 +620,9 @@ class Paper:
             for p in con.execute("SELECT * FROM positions WHERE round_id=? AND qty>0 ORDER BY code", (rid,)):
                 last = self.last_price.get(p["code"])
                 val = p["qty"] * (last or p["avg"])
+                at = self.last_at.get(p["code"])
                 pos.append({"code": p["code"], "name": p["name"], "qty": p["qty"], "avg": round(p["avg"], 1), "last": last,
+                            "last_at": round(at, 1) if at else None, "low_60s": self.low_since(p["code"], time.time() - 60),
                             "value": int(val), "pnl": int(val - p["qty"] * p["avg"]) if last else None,
                             "pct": round((last / p["avg"] - 1) * 100, 2) if last and p["avg"] else None,
                             "sellable": p["qty"] - res_qty.get(p["code"], 0)})

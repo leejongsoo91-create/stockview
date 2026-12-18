@@ -1102,6 +1102,8 @@ class PaperBot:
                 "sellable": min(sq, srv_sellable) if sp else 0,
                 "avg": float(rec.get("avg") or (sp or {}).get("avg") or 0.0),
                 "last": (sp or {}).get("last"),
+                "low_60s": (sp or {}).get("low_60s"),      # 서버 최근 60초 체결 저가 (보고서5 2단계)
+                "nxt": (sp or {}).get("nxt"),              # 서버가 아는 넥스트 종목 여부 (모르면 None)
                 "entry_day": rec.get("entry_day") or "",
             })
         return out
@@ -1459,7 +1461,8 @@ class PaperBot:
 
             # 1차 가격 감시 (KIS quote 없이 서버 last / 네이버 캐시 사용)
             est_last = int(pos.get("last") or (kr_by_code.get(code) or {}).get("price") or 0)
-            near_stop = bool(est_last > 0 and avg > 0 and ((est_last / avg - 1.0) * 100.0) <= stop_loss_pct + 0.3)
+            est_low = min(x for x in (est_last, int(pos.get("low_60s") or 0) or est_last) if x) if est_last else 0
+            near_stop = bool(est_low > 0 and avg > 0 and ((est_low / avg - 1.0) * 100.0) <= stop_loss_pct + 0.3)
             need_tp = sellable > 0 and not pos_sells
 
             if not near_stop and not need_tp:
@@ -1476,6 +1479,15 @@ class PaperBot:
             src = "" if q else ", 서버 현재가"
 
             real_px = bool(q) or int(pos.get("last") or 0) > 0   # 평단으로 메운 값으로는 손절하지 않음
+            # 보고서5 2단계: 서버가 몇 초마다 받은 최근 60초 체결의 저가 — 주기 사이에 손절가를 찍고 올라온 것도 손절
+            low60 = int(pos.get("low_60s") or 0)
+            last_buy = max((float(f.get("ts") or 0) for f in st.get("fills") or []
+                            if f.get("code") == code and f.get("side") == "buy"), default=0.0)
+            if last_buy and time.time() - last_buy < 60:
+                low60 = 0                                   # 산 지 60초 안이면 사기 전 체결이 섞임 — 안 씀
+            if real_px and low60 > 0 and (low60 / avg - 1.0) * 100.0 <= stop_loss_pct < chg_from_avg:
+                chg_from_avg = (low60 / avg - 1.0) * 100.0
+                src += f", 60초 안 저가 {low60:,}원"
             if real_px and chg_from_avg <= stop_loss_pct:
                 for o in pos_sells:
                     _ok, st = self._cancel_order(strat, st, server_now, o, f"손절({chg_from_avg:.2f}%) 실행 전 기존 매도 취소")
@@ -1595,6 +1607,10 @@ class PaperBot:
             if sellable <= 0 and not pos_sells:
                 continue
 
+            if pos.get("nxt") is not None and code not in nxt_day_cache:   # 서버가 이미 아는 넥스트 여부 (보고서5 2단계)
+                nxt_day_cache[code] = bool(pos["nxt"])
+                if not pos["nxt"]:
+                    continue
             # QA55 Q2: 조회 칸이 막혀 있고 오늘 이미 넥스트 종목으로 확인됐으면 서버가 받아 둔 NX 현재가로 손절만 판단
             if not self.client.can_quote(code) and nxt_day_cache.get(code) is True and int(pos.get("last") or 0) > 0:
                 nxt_last = int(pos["last"])
