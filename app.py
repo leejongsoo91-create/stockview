@@ -3398,8 +3398,12 @@ def refresh_macro() -> dict | None:
     서버를 다시 켜도 파일에서 바로 읽고, 받기에 실패하면 지난 값을 그대로 둔다."""
     with _macro_lock:
         prev = cache.get("macro_full") or _macro_load_file()
+        if prev and time.time() - (prev.get("at") or 0) < 60:   # QA57 R2: 잠금을 기다리는 동안 방금 다른 요청이 받음
+            return prev
         d = _build_macro(prev)
         if not d:
+            if not prev:
+                cache.set("macro_fail", True, ttl=600)          # QA57 R1: 처음+전부 실패는 10분 기억 — 요청마다 13개를 다시 기다리지 않게
             return prev
         cache.set("macro_full", d, ttl=7 * 24 * 3600)
         try:
@@ -3419,8 +3423,8 @@ def _macro_full() -> dict | None:
         if d:
             cache.set("macro_full", d, ttl=7 * 24 * 3600)
             threading.Thread(target=refresh_macro, daemon=True).start()   # 파일 값 먼저 보여 주고 뒤에서 새로
-        else:
-            d = refresh_macro()                                            # 처음 한 번만 기다림
+        elif not cache.get_fresh("macro_fail"):
+            d = refresh_macro()                                            # 처음 한 번만 기다림 (실패면 10분은 다시 안 기다림)
     return d
 
 

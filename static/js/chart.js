@@ -1490,7 +1490,7 @@ function _bindPeriodEvents() {
 // 거래대금은 실제 값만 — 국내 = 다음 금융 종목 일별(KRX), 미국 = 11-23부터 쌓은 네이버 실제 체결 금액(정규장).
 // 추정치(대표가×거래량)는 쓰지 않는다 → 미국은 쌓이기 전 날짜가 비어 있고, 쌓인 날이 5일 미만이면 거래량 그래프가 기본.
 const _vt = { days: 20, by: null, ticker: null, rows: null, amtDays: 0, at: 0 };
-let _dqInfo = null;
+let _dqInfo = null;   // renderStockInfo가 채움 (현재 종목의 시세·시총·PER 등)
 // 일별 시세 미리 받기 (보고서6) — 차트에서 종목을 열면 뒤에서 받아 둬 📋 버튼을 누르면 바로 뜬다
 const _vtFresh = t => _vt.ticker === t && _vt.rows && Date.now() - _vt.at <= 5 * 60 * 1000;
 let _vtPending = null;   // {t, p} 받는 중인 요청 (같은 종목 두 번 안 받게)
@@ -1506,7 +1506,7 @@ function _vtLoad(t) {
   }).finally(() => { if (_vtPending && _vtPending.p === p) _vtPending = null; });
   _vtPending = { t, p };
   return p;
-}   // renderStockInfo가 채움 (현재 종목의 시세·시총·PER 등)
+}
 async function _openVolTrend() {
   const t = _currentTicker;
   if (!t) return;
