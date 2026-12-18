@@ -1397,6 +1397,33 @@ class PaperBot:
             self._record_error(server_now, strategy, "quote 요청 예외", str(e), code=code, name=name)
             return None
 
+    def _exit_price(self, strat: str, server_now: datetime, pos: dict, kr_row: dict | None, session: str = "regular"
+                    ) -> tuple[dict | None, int, int | None, int | None]:
+        """보유 종목 손절·익절 판단 가격 (보고서5, 12-18).
+        시세 조회 칸(2종목/120초)이 비어 있으면 조회하고, 막혀 있으면 기다리지 않고 서버가 보유 종목마다 받아 둔 현재가(pos.last)로.
+        (12-17 시가에 여러 종목을 사면 익절 등록 조회가 칸을 10분 가까이 차지해 손절이 −2% → −5%로 늦게 나감)
+        반환: (quote 또는 None, 현재가, 하한가, 상한가) — 조회 없이 쓸 때 상·하한가는 전날 종가로 어림."""
+        code, name = pos["code"], pos.get("name") or ""
+        if self.client.can_quote(code):
+            q = self._safe_quote(strat, server_now, code, name=name, session=session)
+            if q:
+                pr = q.get("price") or {}
+                tr = q.get("trade") or {}
+                last = int(tr.get("price") or pr.get("price") or 0)
+                if last > 0:
+                    return q, last, int(pr.get("lower") or 0) or None, int(pr.get("upper") or 0) or None
+        last = int(pos.get("last") or 0)
+        lower = upper = None
+        r = kr_row or {}
+        try:
+            prev = float(r.get("price") or 0) - float(r.get("change") or 0)
+            if prev > 0:
+                upper = round_tick(prev * 1.3, mode="down")
+                lower = round_tick(prev * 0.7, mode="up")
+        except (TypeError, ValueError):
+            pass
+        return None, last, lower, upper
+
     def _get_kr_map(self, strategy: str, server_now: datetime) -> tuple[list[dict], dict[str, dict]]:
         try:
             rows = self.client.get_kr_stocks()
@@ -1438,26 +1465,25 @@ class PaperBot:
             if not near_stop and not need_tp:
                 continue
 
-            q = self._safe_quote(strat, server_now, code, name=name, session="regular")
-            if not q:
+            q, last, lower, upper = self._exit_price(strat, server_now, pos, kr_by_code.get(code))
+            if avg <= 0:
                 continue
-            pr = q.get("price") or {}
-            tr = q.get("trade") or {}
-            last = int(tr.get("price") or pr.get("price") or 0)
-            upper = int(pr.get("upper") or 0) or None
-            lower = int(pr.get("lower") or 0) or None
-            if last <= 0 or avg <= 0:
-                continue
+            if last <= 0:
+                if not need_tp:
+                    continue
+                last = int(avg)          # 현재가를 아직 못 받아도 익절 지정가는 평단 기준이라 걸 수 있음
             chg_from_avg = (last / avg - 1.0) * 100.0
+            src = "" if q else ", 서버 현재가"
 
-            if chg_from_avg <= stop_loss_pct:
+            real_px = bool(q) or int(pos.get("last") or 0) > 0   # 평단으로 메운 값으로는 손절하지 않음
+            if real_px and chg_from_avg <= stop_loss_pct:
                 for o in pos_sells:
                     _ok, st = self._cancel_order(strat, st, server_now, o, f"손절({chg_from_avg:.2f}%) 실행 전 기존 매도 취소")
                 refreshed = next((p for p in self._strategy_positions(strat, st) if p["code"] == code), pos)
                 sqty = int(refreshed.get("sellable") or 0)
                 _ok, st = self._submit_order(
                     strat, st, server_now, code, name, "sell", "market", None, sqty, "regular",
-                    f"손절 도달(평단 {avg:,.0f}원 대비 {chg_from_avg:.2f}% ≤ {stop_loss_pct}%)",
+                    f"손절 도달(평단 {avg:,.0f}원 대비 {chg_from_avg:.2f}% ≤ {stop_loss_pct}%{src})",
                     ref_quote=q, ref_price_hint=last,
                 )
                 continue
@@ -3263,14 +3289,7 @@ class PaperBot:
                 if not near_sl and not near_tp:
                     continue
 
-                q = self._safe_quote(strat, server_now, code, name=name, session="regular")
-                if not q:
-                    continue
-                pr = q.get("price") or {}
-                tr = q.get("trade") or {}
-                last = int(tr.get("price") or pr.get("price") or 0)
-                lower = int(pr.get("lower") or 0) or None
-                upper = int(pr.get("upper") or 0) or None
+                q, last, lower, upper = self._exit_price(strat, server_now, pos, kr_by_code.get(code))
                 if last <= 0:
                     continue
                 chg_from_avg = (last / avg - 1.0) * 100.0
@@ -3282,7 +3301,7 @@ class PaperBot:
                     sqty = int(refreshed.get("sellable") or 0)
                     _ok, st = self._submit_order(
                         strat, st, server_now, code, name, "sell", "market", None, sqty, "regular",
-                        f"스윙 장중 손절 도달(평단 {avg:,.0f}원 대비 {chg_from_avg:.2f}% ≤ {sl_pct}%)",
+                        f"스윙 장중 손절 도달(평단 {avg:,.0f}원 대비 {chg_from_avg:.2f}% ≤ {sl_pct}%{'' if q else ', 서버 현재가'})",
                         ref_quote=q, ref_price_hint=last, meta_tag="swing_stop_loss",
                     )
                     continue
