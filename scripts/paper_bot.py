@@ -1490,9 +1490,13 @@ class PaperBot:
 
             if need_tp:
                 tp_price = round_tick(avg * (1.0 + take_profit_pct / 100.0), mode="up", lower=lower, upper=upper)
+                # QA55 Q1: 조회 없이 걸 때 상한가를 모르거나(어림 실패) 어림 상한가 가까이면 조회될 때까지 미룬다 —
+                # 가격 범위 거절이 매 주기 반복되면 연속 오류 5번으로 봇 전체가 그날 멈춤
+                if not q and (not upper or tp_price > upper * 0.97):
+                    continue
                 _ok, st = self._submit_order(
                     strat, st, server_now, code, name, "sell", "limit", tp_price, sellable, "regular",
-                    f"익절 지정가 등록(평단 {avg:,.0f}원 대비 +{take_profit_pct}% → {tp_price:,}원)",
+                    f"익절 지정가 등록(평단 {avg:,.0f}원 대비 +{take_profit_pct}% → {tp_price:,}원{src})",
                     ref_quote=q, ref_price_hint=last,
                 )
         return st
@@ -1591,6 +1595,22 @@ class PaperBot:
             if sellable <= 0 and not pos_sells:
                 continue
 
+            # QA55 Q2: 조회 칸이 막혀 있고 오늘 이미 넥스트 종목으로 확인됐으면 서버가 받아 둔 NX 현재가로 손절만 판단
+            if not self.client.can_quote(code) and nxt_day_cache.get(code) is True and int(pos.get("last") or 0) > 0:
+                nxt_last = int(pos["last"])
+                chg_from_avg = (nxt_last / avg - 1.0) * 100.0
+                if chg_from_avg <= stop_loss_pct:
+                    for o in pos_sells:
+                        _ok, st = self._cancel_order(strat, st, server_now, o, f"넥스트 프리 손절({chg_from_avg:.2f}%) 전 기존 매도 취소")
+                    refreshed = next((p for p in self._strategy_positions(strat, st) if p["code"] == code), pos)
+                    sqty = int(refreshed.get("sellable") or 0)
+                    if sqty > 0:
+                        _ok, st = self._submit_order(
+                            strat, st, server_now, code, name, "sell", "market", None, sqty, "nxt_pre",
+                            f"넥스트 프리마켓 손절(평단 {avg:,.0f}원 대비 {chg_from_avg:.2f}% ≤ {stop_loss_pct}%, 서버 NX 현재가 {nxt_last:,}원)",
+                            ref_quote=None, ref_price_hint=nxt_last,
+                        )
+                continue
             q = self._safe_quote(strat, server_now, code, name=name, session="nxt_pre")
             if not q:
                 continue
