@@ -336,8 +336,11 @@ def _us_list_from_naver() -> list:
     sp = df.fetch_sp500_list() or []
     gics = {df._norm_us_ticker(x["ticker"]): x for x in sp if x.get("sector")}
     out = []
+    root = {}   # 같은 회사의 다른 주식(BRK/A ↔ BRK/B)도 같은 섹터 — 12-19 BRK/A가 필수소비재로 나옴
+    for t, x in gics.items():
+        root.setdefault(t.split("/")[0], x)
     for r in rows:
-        g = gics.get(r["ticker"])
+        g = gics.get(r["ticker"]) or root.get(r["ticker"].split("/")[0])
         out.append({**r, "sector": g["sector"], "industry": g.get("industry") or g["sector"]} if g else r)
     if sp:
         cache.set("sp500_tickers", {x["ticker"] for x in sp}, ttl=86400)

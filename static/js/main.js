@@ -891,7 +891,7 @@ function _sectorLeaders(etf) {
   const seen = new Set();
   return src.filter(s => s.sector === sec && !s.non_common && s.market_cap > 0)
     .sort((a, b) => b.market_cap - a.market_cap)
-    .filter(s => { const k = s.ticker === 'GOOG' ? 'GOOGL' : s.ticker; if (seen.has(k)) return false; seen.add(k); return true; })   // 구글 A·C주 중복
+    .filter(s => { const k = s.ticker === 'GOOG' ? 'GOOGL' : s.ticker.split(/[\/-]/)[0]; if (seen.has(k)) return false; seen.add(k); return true; })   // 같은 회사 다른 주식 중복(구글 A·C주, 버크셔 A·B주)
     .slice(0, 4);
 }
 function renderSectorPerf(items) {
