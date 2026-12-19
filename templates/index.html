@@ -62,19 +62,24 @@
     <!-- ─── HOME ─────────────────────────────────────────────────────── -->
     <div id="view-home" class="view active">
 
-      <!-- 시장 상태 바 -->
+      <!-- 시장 요약 (12-18 홈 다시 짜기: 배지 줄 → 제목 줄 + 카드 4장 — 미국·국내 상승·하락 막대, 공포·탐욕, 다음 경제 일정) -->
       <div class="home-status-bar">
-        <div id="market-status"></div>
-        <span id="home-et-time" class="mkt-et-time"></span>
-        <div class="home-stat-right">
-          <!-- 공포·탐욕 배지 (11-17: 왼쪽 큰 게이지 패널 대신) — 누르면 상세 창 -->
-          <button type="button" id="fg-badge" class="fg-badge" title="CNN 공포·탐욕 지수 — 눌러서 자세히 보기" hidden></button>
-          <!-- 경제 일정 배지 (11-23: 홈 아래 칸 대신) — 가장 가까운 일정, 누르면 3주 일정 창 -->
-          <button type="button" id="eco-badge" class="fg-badge eco-badge" title="다가오는 미국 주요 경제지표 발표 — 눌러서 3주 일정 보기" aria-haspopup="dialog" hidden></button>
-          <div id="market-stat-bar" class="market-stat-bar"></div>
+        <div class="hm-title-wrap">
+          <span class="hm-title">오늘 시장</span>
+          <div id="market-status"></div>
+          <span id="home-et-time" class="mkt-et-time"></span>
+        </div>
+        <div class="hm-actions">
           <button type="button" id="macro-btn" class="mf-btn" title="금리·장단기 금리차·VIX·하이일드 스프레드·달러·유가·물가 + 한국 기준금리·국고채·환율" aria-haspopup="dialog">🌐 매크로</button>
           <button type="button" id="mf-btn" class="mf-btn" title="시장 전체 일별 거래량·거래대금 추이 (코스피·코스닥·미국)" aria-haspopup="dialog">📊 일별 거래 내용</button>
         </div>
+      </div>
+      <div class="home-stat-right hm-cards">
+        <div id="market-stat-bar" class="market-stat-bar"></div>
+        <!-- 공포·탐욕 카드 (11-17 배지 → 12-18 카드) — 누르면 상세 창 -->
+        <button type="button" id="fg-badge" class="fg-badge hm-card" title="CNN 공포·탐욕 지수 — 눌러서 자세히 보기" hidden></button>
+        <!-- 다음 경제 일정 카드 (11-23 배지 → 12-18 카드) — 누르면 3주 일정 창 -->
+        <button type="button" id="eco-badge" class="fg-badge eco-badge hm-card" title="다가오는 미국 주요 경제지표 발표 — 눌러서 3주 일정 보기" aria-haspopup="dialog" hidden></button>
       </div>
 
       <!-- 🌐 매크로 지표 창 (11-25) -->
@@ -145,19 +150,6 @@
         </div>
       </div>
 
-      <!-- 섹터 퍼포먼스 가로 스트립 -->
-      <div class="home-sector-strip">
-        <div class="sp-strip-header">
-          <span class="sp-strip-label" title="S&amp;P 500 섹터 ETF(SPDR) 등락률 — 뉴스·증권사가 쓰는 섹터 기준. 종목 분류는 국제 표준(GICS)이라 종목검색·히트맵의 섹터와 다를 수 있습니다 (예: 구글·메타 = 커뮤니케이션)">섹터 ETF ⓘ</span>
-          <div class="sp-period-bar">
-            <button class="sp-period-btn active" data-period="1d">1일</button>
-            <button class="sp-period-btn" data-period="1w">1주</button>
-            <button class="sp-period-btn" data-period="1m">1개월</button>
-          </div>
-        </div>
-        <div id="sector-perf-grid"></div>
-      </div>
-
       <!-- 2단 대시보드 -->
       <div class="home-dashboard">
 
@@ -189,6 +181,21 @@
         </div>
 
       </div>
+
+
+      <!-- 섹터별 흐름 (12-19: 가로 띠 → 홈 아래 카드 — 섹터 ETF 등락률·폭 + 대표 종목 4개(시총 순) 등락률·등락폭) -->
+      <section class="home-sector-sec">
+        <div class="hs-head">
+          <h3 class="hs-title" title="S&amp;P 500 섹터 ETF(SPDR) 등락률 — 뉴스·증권사가 쓰는 섹터 기준. 대표 종목은 우리 미국 종목 목록에서 같은 섹터 시총 큰 순 4개">섹터별 흐름 <small>S&amp;P 500 섹터 ETF · 대표 종목 4개 (시총 순)</small></h3>
+          <div class="sp-period-bar">
+            <button class="sp-period-btn active" data-period="1d">1일</button>
+            <button class="sp-period-btn" data-period="1w">1주</button>
+            <button class="sp-period-btn" data-period="1m">1개월</button>
+          </div>
+        </div>
+        <div id="sector-perf-grid" class="hs-grid"></div>
+        <div class="hs-foot" id="hs-foot"></div>
+      </section>
 
     </div>
 

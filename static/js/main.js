@@ -879,21 +879,50 @@ function _usWaitMsg() {
 
 // 11-06: S&P 500 섹터 ETF(SPDR 11개) 등락률로 변경 — /api/sector-etf. 예전 우리 종목 단순평균은
 // 작은 종목이 왜곡했고(통신 +6.40% vs 실제 -0.85%) 1주·1개월은 75초 걸렸음. 칩을 누르면 해당 ETF 차트.
+// 12-19: 홈 아래 섹터 카드 — ETF 등락률 + 등락 폭 막대(이번 11개 중 가장 크게 움직인 섹터 = 꽉 참)
+//   + 같은 섹터 시총 큰 순 대표 종목 4개(등락률·등락 폭 $). 종목 섹터는 우리 목록(/api/stocks)의 sector.
+const _SEC_ETF_MAP = { XLK: 'Technology', XLE: 'Energy', XLF: 'Finance', XLV: 'Healthcare', XLI: 'Industrial',
+  XLY: 'Consumer Disc.', XLP: 'Consumer Staples', XLRE: 'Real Estate', XLU: 'Utilities', XLB: 'Materials', XLC: 'Communication' };
+let _sectorItems = null;
+function _sectorLeaders(etf) {
+  const sec = _SEC_ETF_MAP[etf];
+  const src = _top.us || window._scStocks || _homeStocks || [];
+  if (!sec || _isPlaceholderUs(src)) return [];
+  const seen = new Set();
+  return src.filter(s => s.sector === sec && !s.non_common && s.market_cap > 0)
+    .sort((a, b) => b.market_cap - a.market_cap)
+    .filter(s => { const k = s.ticker === 'GOOG' ? 'GOOGL' : s.ticker; if (seen.has(k)) return false; seen.add(k); return true; })   // 구글 A·C주 중복
+    .slice(0, 4);
+}
 function renderSectorPerf(items) {
   const el = document.getElementById('sector-perf-grid');
   if (!el) return;
+  if (items) _sectorItems = items;
+  items = _sectorItems;
   if (!items || !items.length) {
     el.innerHTML = '<span class="sec-chip-empty">섹터 데이터를 불러오지 못했습니다</span>';
     return;
   }
+  const maxAbs = Math.max(...items.map(i => Math.abs(i.pct)), 0.01);
+  const sign = v => v > 0 ? '+' : '';
   el.innerHTML = items.map(({ etf, name, pct }) => {
-    const cls  = pct >= 0 ? 'up' : 'down';
-    const sign = pct >= 0 ? '+' : '';
-    return `<div class="sec-chip ${cls}" onclick="navigateToChart('${etf}')" title="${name} 섹터 ETF ${etf} — 눌러서 차트 보기">
-      <span class="sec-chip-name">${name}</span>
-      <span class="sec-chip-pct">${sign}${pct.toFixed(2)}%</span>
+    const cls = colorCls(pct);
+    const lead = _sectorLeaders(etf).map(s => {
+      const cp = s.change_pct || 0, ch = s.change || 0;
+      return `<div class="hs-stock" onclick="event.stopPropagation();navigateToChart('${s.ticker}')" title="${_escHtml(s.name || '')} — 눌러서 차트">
+        <span class="hs-tk">${s.ticker}</span><span class="hs-nm">${_escHtml(usKoName(s) || '')}</span>
+        <span class="hs-ch ${colorCls(ch)}">${sign(ch)}${ch.toFixed(2)}</span><span class="hs-pct ${colorCls(cp)}">${fmtPct(cp)}</span></div>`;
+    }).join('') || '<div class="hs-stock hs-empty">종목 불러오는 중…</div>';
+    return `<div class="hs-card ${cls}" onclick="navigateToChart('${etf}')" title="${name} 섹터 ETF ${etf} — 눌러서 차트 보기">
+      <div class="hs-card-top"><span class="hs-name">${name}</span><span class="hs-etf">${etf}</span>
+        <span class="hs-etf-pct ${cls}">${sign(pct)}${pct.toFixed(2)}%</span></div>
+      <div class="hs-bar"><i class="${cls}" style="width:${(Math.abs(pct) / maxAbs * 100).toFixed(1)}%"></i></div>
+      <div class="hs-list">${lead}</div>
     </div>`;
   }).join('');
+  const foot = document.getElementById('hs-foot');
+  if (foot) foot.textContent = '막대 = 등락 폭 (11개 중 가장 크게 움직인 섹터 기준) · 종목 줄: 등락 폭($)·등락률'
+    + (_sectorPeriod === '1d' ? '' : ' · ETF는 ' + (_sectorPeriod === '1w' ? '1주' : '1개월') + ', 대표 종목은 오늘 등락');
 }
 
 // silent: 자동 갱신용 — "Loading…" 표시·에러 문구 없이 기존 칩을 유지한 채 교체 (5분마다 깜빡임 방지)
@@ -978,6 +1007,7 @@ function _topBind() {
 function renderVolumeLeaders(stocks) {
   if (stocks) _top.us = stocks;
   _renderTop();
+  if (_sectorItems) renderSectorPerf();   // 12-19 섹터 카드 대표 종목 시세도 같이
 }
 
 function _renderTop() {
@@ -1030,7 +1060,7 @@ function _renderTop() {
       <td class="m-ticker">${code}</td>
       <td class="m-name"${market === 'us' && s.name_ko ? ` title="${_escHtml(s.name || '')}"` : ''}>${_escHtml(name || '')}<br><span class="top-sub">${_topLabel(s, market, by)}</span></td>
       <td class="top-price">${price}${sessTagHtml(s)}</td>
-      <td class="m-pct ${colorCls(s.change_pct || 0)}">${fmtPct(s.change_pct || 0)}</td>`;
+      <td class="m-pct ${colorCls(s.change_pct || 0)}"><span class="top-pill">${fmtPct(s.change_pct || 0)}</span></td>`;
     tr.classList.toggle('top-moved', anim && d !== 0);
     el.appendChild(tr);   // 이미 있는 줄은 새 순서 자리로 옮겨짐
   });
@@ -1075,7 +1105,7 @@ function renderMarketStatBar(stocks) {
   if (!el) return;
   if (_isPlaceholderUs(stocks)) {   // 서버 시작 직후 예시 데이터 → 종목 수·상승/하락을 세지 않음
     el.title = '';
-    el.innerHTML = `<span class="msb-label">${_usWait.gaveUp ? '미국 종목 정보 없음' : '미국 종목 불러오는 중…'}</span>`;
+    el.innerHTML = `<div class="hm-card mk-wide"><span class="msb-label">${_usWait.gaveUp ? '미국 종목 정보 없음' : '미국 종목 불러오는 중…'}</span></div>`;
     _waitRealUs();
     return;
   }
@@ -1090,26 +1120,64 @@ async function _loadBreadth(force) {
   try { _breadthData = await api('/api/market-breadth'); _breadthAt = Date.now(); } catch {}
   _renderBreadth();
 }
+// 12-19: 미국·국내 상자 둘 → 넓은 상자 하나. 지금 정규장인 시장(둘 다 아니면 가장 최근에 센 시장)을 보여 주고
+//   「국내 | 미국」으로 바꿔 볼 수 있다(고른 것은 새로고침 전까지만). 국내는 코스피·코스닥 따로, 미국은 전체 한 줄.
+let _homeIdx = null, _mktPick = null;
+function _mktAuto() {
+  const kr = _breadthData && _breadthData.kr, us = _breadthData && _breadthData.us;
+  if (kr && kr.live) return 'kr';
+  if (us && us.live) return 'us';
+  if (!kr) return 'us';
+  if (!us) return 'kr';
+  return (us.at || 0) >= (kr.at || 0) ? 'us' : 'kr';   // 정규장에서만 세므로 at = 그 시장 마지막 정규장 시각
+}
 function _renderBreadth() {
   const el = document.getElementById('market-stat-bar');
   if (!el || !_breadthData) return;
   const md = ymd => { const p = (ymd || '').split('-'); return p.length === 3 ? `${+p[1]}/${+p[2]}` : ''; };
   const n = v => (v || 0).toLocaleString();
   const line = (name, c) => `${name} ${n(c.n)}종목: 상승 ${n(c.up)} · 하락 ${n(c.down)} · 보합 ${n(c.flat)}`;
-  const badge = (label, d, extra) => {
-    if (!d) return '';
-    const state = d.live ? `<span class="msb-state live"><span class="msb-live-dot"></span>장중</span>`
-      : `<span class="msb-state">${d.approx ? '시간외 포함' : `마감 ${md(d.date)}`}</span>`;
-    const time = new Date((d.at || 0) * 1000).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
-    const tip = (d.live ? `정규장 실시간 (1분마다, ${time} 기준)` : d.approx ? '정규장 기록 전이라 지금 시세(시간외 포함)로 셈'
-      : `정규장 종가 기준 (${md(d.date)} ${time} 마지막 집계)`) + `&#10;${line(label, d)}` + (extra || '');
-    return `<span class="fg-badge msb-badge" title="${tip}"><span class="msb-label">${label}</span>${state}` +
-      `<span class="msb-up">상승 ${n(d.up)}</span><span class="msb-down">하락 ${n(d.down)}</span><span class="msb-flat">보합 ${n(d.flat)}</span></span>`;
+  const mkt = _mktPick || _mktAuto();
+  const d = _breadthData[mkt];
+  if (!d) { el.innerHTML = '<div class="hm-card mk-wide"><span class="msb-label">상승·하락 정보 없음</span></div>'; return; }
+  const time = new Date((d.at || 0) * 1000).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+  const state = d.live ? `<span class="msb-state live"><span class="msb-live-dot"></span>장중 ${time}</span>`
+    : `<span class="msb-state">${d.approx ? '시간외 포함' : `마감 ${md(d.date)}`}</span>`;
+  const tip = (d.live ? `정규장 실시간 (1분마다, ${time} 기준)` : d.approx ? '정규장 기록 전이라 지금 시세(시간외 포함)로 셈'
+    : `정규장 종가 기준 (${md(d.date)} ${time} 마지막 집계)`) + (mkt === 'kr' ? ' · ETF·ETN 제외' : ' · 미국 보통주 전체');
+  const idx = {};
+  for (const i of (_homeIdx || [])) idx[i.name] = i;
+  const ixHtml = name => {
+    const i = idx[name];
+    if (!i || i.value == null) return '<span class="ix"></span>';
+    const p = i.change_pct || 0;
+    return `<span class="ix">${(+i.value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      + `<small class="${colorCls(p)}">${fmtPct(p)}</small></span>`;
   };
-  const kr = _breadthData.kr;
-  el.title = '';
-  el.innerHTML = badge('미국', _breadthData.us) +
-    badge('국내', kr, kr && kr.kospi ? `&#10;(ETF·ETN 제외)&#10;${line('코스피', kr.kospi)}&#10;${line('코스닥', kr.kosdaq)}` : '');
+  const bar = c => {
+    const tot = (c.up || 0) + (c.down || 0) + (c.flat || 0) || 1, w = v => ((v || 0) / tot * 100).toFixed(1) + '%';
+    return `<div class="hm-bar" aria-hidden="true"><i class="hm-bar-up" style="width:${w(c.up)}"></i><i class="hm-bar-flat" style="width:${w(c.flat)}"></i><i class="hm-bar-down" style="width:${w(c.down)}"></i></div>`;
+  };
+  const nums = c => `<div class="hm-card-nums"><span class="msb-up">상승 <b>${n(c.up)}</b></span><span class="msb-flat">보합 ${n(c.flat)}</span><span class="msb-down">하락 <b>${n(c.down)}</b></span></div>`;
+  const row = (label, ixName, c, title) => `<div class="mk-row" title="${title}"><span class="nm">${label}</span>${ixHtml(ixName)}${c ? bar(c) + nums(c) : ''}</div>`;
+  const rows = mkt === 'kr'
+    ? (d.kospi ? row('코스피', 'KOSPI', d.kospi, line('코스피', d.kospi)) + row('코스닥', 'KOSDAQ', d.kosdaq, line('코스닥', d.kosdaq))
+               : row('국내', 'KOSPI', d, line('국내', d)))
+    : row('S&amp;P 500', 'S&P 500', d, line('미국', d))
+      + `<div class="mk-row"><span class="nm">나스닥</span>${ixHtml('NASDAQ')}<span class="mk-note">막대·숫자 = 미국 보통주 ${n(d.n)}종목 전체</span></div>`;
+  const seg = ['kr', 'us'].map(m => `<button type="button" data-m="${m}" class="${m === mkt ? 'on' : ''}"${_breadthData[m] ? '' : ' disabled'}>${m === 'kr' ? '국내' : '미국'}</button>`).join('');
+  el.innerHTML = `<div class="hm-card mk-wide" title="${tip}">`
+    + `<div class="hm-card-top"><span class="msb-label">${mkt === 'kr' ? '🇰🇷 국내 시장' : '🇺🇸 미국 시장'}</span>${state}`
+    + `<span class="mk-seg" role="group" aria-label="시장 고르기">${seg}</span></div>${rows}</div>`;
+  if (!el._mkBound) {
+    el._mkBound = true;
+    el.addEventListener('click', e => {
+      const b = e.target.closest('.mk-seg button');
+      if (!b || b.disabled) return;
+      _mktPick = b.dataset.m === _mktAuto() ? null : b.dataset.m;   // 자동과 같은 쪽을 고르면 다시 자동
+      _renderBreadth();
+    });
+  }
 }
 
 // ── 홈 📊 시장 거래 창 (11-18) — 코스피·코스닥·미국 시장 전체 일별 거래량·거래대금 ──────────
@@ -1417,11 +1485,11 @@ function renderHomeFearGreed(fg) {
   const b = document.getElementById('fg-badge');
   if (b) {
     const v = fg.score;
-    b.innerHTML = `<span class="fg-badge-dot" style="background:${_fgColor(v)}"></span>`
-      + `<span>${_fgEmoji(v)} 공포·탐욕</span>`
-      + `<span class="fg-badge-score" style="color:${_fgColor(v)}">${Math.round(v)}</span>`
-      + `<span class="fg-badge-rating" style="background:${_fgColor(v)}">${_fgKo(v)}</span>`
-      + `<span class="fg-badge-arrow">›</span>`;
+    // 12-18 카드: 제목 / 큰 숫자 + 단계 / 0~100 눈금 위 지금 자리
+    b.innerHTML = `<div class="hm-card-top"><span class="msb-label">${_fgEmoji(v)} 공포·탐욕</span><span class="fg-badge-arrow">›</span></div>`
+      + `<div class="hm-fg-row"><span class="fg-badge-score" style="color:${_fgColor(v)}">${Math.round(v)}</span>`
+      + `<span class="fg-badge-rating" style="background:${_fgColor(v)}">${_fgKo(v)}</span></div>`
+      + `<div class="hm-fg-scale" aria-hidden="true"><i style="left:${Math.max(0, Math.min(100, v))}%"></i></div>`;
     b.hidden = false;
     if (!b._bound) {
       b._bound = true;
@@ -1694,11 +1762,12 @@ async function loadHomeEcoBadge() {
   const next = [..._homeEco].sort((a, c) => (a.days_until - c.days_until) || ((rank[a.importance] ?? 3) - (rank[c.importance] ?? 3)))[0];
   const dday = ev => ev.is_today ? '오늘' : ev.is_tomorrow ? '내일' : `D-${ev.days_until}`;
   const sameDay = next ? _homeEco.filter(e => e.date === next.date).length : 0;
-  b.innerHTML = `<span>📅 경제 일정</span>` +
-    (next ? `<span class="eco-badge-when${next.is_today ? ' today' : ''}">${dday(next)}</span>` +
-            `<span class="eco-badge-ev">${_IMP_DOT[next.importance] || ''}${koEcoEvent(next.event)}${sameDay > 1 ? ` 외 ${sameDay - 1}` : ''}</span>`
-          : `<span class="eco-badge-ev">3주 안 일정 없음</span>`) +
-    `<span class="fg-badge-arrow">›</span>`;
+  // 12-18 카드: 제목·D-day / 가장 가까운 일정 이름 / 날짜
+  b.innerHTML = `<div class="hm-card-top"><span class="msb-label">📅 다음 경제 일정</span>` +
+    (next ? `<span class="eco-badge-when${next.is_today ? ' today' : ''}">${dday(next)}</span>` : '') + `<span class="fg-badge-arrow">›</span></div>` +
+    (next ? `<div class="eco-badge-ev">${_IMP_DOT[next.importance] || ''}${koEcoEvent(next.event)}</div>` +
+            `<div class="hm-card-sub">${next.date || ''}${sameDay > 1 ? ` · 같은 날 ${sameDay - 1}건 더` : ''}</div>`
+          : `<div class="eco-badge-ev">3주 안 일정 없음</div>`);
   b.hidden = false;
   if (!b._bound) {
     b._bound = true;
@@ -1805,6 +1874,8 @@ const _INDEX_GROUPS = [
 
 // ── 지수 Overview 3그룹 렌더링 ────────────────────────────────────────────────
 function renderIndices(indices) {
+  _homeIdx = indices;   // 12-19 홈 시장 상자의 지수 값
+  if (_breadthData) _renderBreadth();
   const el = document.getElementById('indices-overview');
   if (!el) return;
 
@@ -1884,7 +1955,7 @@ function renderHomeNews(news) {
       <div class="news-preview-item" onclick="window.open('${n.url}','_blank')">
         <div class="np-title" title="${_escHtml(n.title)}">${_escHtml(_newsTitleKo(n))}</div>
         <div class="np-meta">
-          <span class="np-sent-dot">${sm.dot}</span>
+          <span class="np-sent-dot ${sm.cls}" title="${n.sentiment === 'positive' ? '호재' : n.sentiment === 'negative' ? '악재' : '중립'}"></span>
           <span class="news-source">${n.source}</span>
           <span>${n.time}</span>
           ${tickerBadge}
