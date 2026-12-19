@@ -88,3 +88,28 @@ systemctl daemon-reload && systemctl enable --now sv-backup-offsite.timer
 8. 구글 쪽 확인: `rclone --config /etc/sv-backup/rclone.conf ls gcrypt:stockview` → 묶음 이름이 보임(구글 드라이브 화면에는 `sv-backup` 폴더 안에 알 수 없는 이름으로 보이는 게 정상)
 9. **되살리기 시험**(꼭 한 번): `rclone --config /etc/sv-backup/rclone.conf copy gcrypt:stockview/<묶음 이름> /tmp/rt/ && python3 /opt/sv-backup/backup_home.py verify /tmp/rt/<묶음 이름>` → ✅
 되돌리기: `systemctl disable --now sv-backup-offsite.timer` (집 안 백업은 그대로)
+
+## 로그인 관리 명령 sv-auth (12-20, 보고서10) — 집 서버 CT stockview에 한 번 설치
+개발 CT가 로그인(Authelia)에 **정해진 네 가지만** 부탁하게 한다. 관리자 계정은 못 건드림, 그룹은 family·guests만, 설정은 정해진 곳만, 바꾸기 전 자동 백업·검사·실패면 자동 되돌림, 계정 변경은 하루 10번·변경마다 관리자 텔레그램 알림.
+
+| 명령 (개발 CT에서) | 하는 일 | 못 하는 일 |
+|---|---|---|
+| `ssh sv-home auth-backup` | 로그인 설정·계정·기록 백업(`/root/sv-auth-backups`, 최근 10개) | — |
+| `ssh sv-home auth-status` | 계정 목록·최근 30일 로그인 성공/실패 | 비밀번호 해시 보기 |
+| `ssh sv-home auth-user < 요청.json` | 손님·가족 추가·빼기·그룹·비밀번호 다시·막기 | 관리자 계정 변경, admins 만들기 |
+| `ssh sv-home auth-config < 요청.json` | 메일 발송(Gmail)·로고·알림(한 번만) | 2단계 인증·잠금·OIDC 등 그 밖의 설정 |
+
+Proxmox 웹 화면 → CT stockview → 콘솔(root):
+1. `C=<커밋 해시>` — 개발 CT에서 `git rev-parse origin/main`으로 확인해 알려 준 값
+2. `install -d -o root -g root -m 755 /usr/local/lib/sv-ops && curl -fsS -o /usr/local/lib/sv-ops/sv_auth.py https://raw.githubusercontent.com/leejongsoo91-create/stockview/$C/scripts/ops/sv_auth.py && chmod 644 /usr/local/lib/sv-ops/sv_auth.py && sha256sum /usr/local/lib/sv-ops/sv_auth.py`
+   → 나온 값이 개발 CT가 알려 준 지문과 **같아야** 한다. 다르면 여기서 멈춘다.
+3. `cp -p /usr/local/bin/sv-gate /usr/local/bin/sv-gate.prev` 뒤 `sv-gate`의 허용 명령 확인 부분(data-check 줄 근처)에 네 줄:
+   ```
+   [ "$SSH_ORIGINAL_COMMAND" = "auth-backup" ] && exec python3 -I /usr/local/lib/sv-ops/sv_auth.py backup
+   [ "$SSH_ORIGINAL_COMMAND" = "auth-status" ] && exec python3 -I /usr/local/lib/sv-ops/sv_auth.py status
+   [ "$SSH_ORIGINAL_COMMAND" = "auth-user" ] && exec python3 -I /usr/local/lib/sv-ops/sv_auth.py user
+   [ "$SSH_ORIGINAL_COMMAND" = "auth-config" ] && exec python3 -I /usr/local/lib/sv-ops/sv_auth.py config
+   ```
+4. 시험(개발 CT): `ssh sv-home auth-status` → `{"ok": true, ...}`, `ssh sv-home "auth-status; id"`는 **거절**, `ssh sv-home status`는 그대로.
+되돌리기: `cp -p /usr/local/bin/sv-gate.prev /usr/local/bin/sv-gate` (프로그램 파일은 남아 있어도 불리지 않음).
+⚠️ 설치 뒤 노트북 `scripts/auth_setup.py config`를 다시 돌리면 메일 발송·로고 설정이 지워진다 — 설정은 sv-auth로만.

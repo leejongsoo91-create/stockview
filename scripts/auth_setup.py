@@ -8,6 +8,7 @@
 아이디 = 이메일 @ 앞부분(소문자). 로그인 때 이메일로도 됨. 관리자(api/cloudflare.txt 3줄)는 그룹 admins → 비밀번호 + 인증 앱(TOTP),
 손님(api/access-users.txt)은 guests → 비밀번호만. 비밀번호는 화면에 출력하지 않고 집 서버엔 argon2 해시로만 저장.
 집 서버 SSH 주소: 환경 변수 SV_HOME_SSH 또는 api/home-server-ssh.txt.
+⚠️ 12-20(보고서10)부터 메일 발송·로고·계정 변경은 집 서버 sv-auth(scripts/ops/sv_auth.py)로 — `config`를 다시 돌리면 그 설정이 지워진다.
 """
 import json, os, secrets, string, subprocess, sys, time
 
