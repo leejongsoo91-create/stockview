@@ -358,7 +358,7 @@ function stopChartTimers() {
 // 12-19: 가격 1,000 이상(국내·고가주)이면 가격 축·가격표 정수 — 작은 칸(_mcDraw)과 같은 규칙. 휴대폰에서 「35000.00」이 복잡했음
 function _applyMainPriceFormat(o) {
   if (!_candleSeries || !o.length) return;
-  const big = o[o.length - 1].close >= 1000;
+  const big = /\.(KS|KQ)$/.test(_currentTicker || '') || o[o.length - 1].close >= 1000;   // 국내는 동전주도 정수(QA64 R2)
   _candleSeries.applyOptions({ priceFormat: big ? { type: 'price', precision: 0, minMove: 1 } : { type: 'price', precision: 2, minMove: 0.01 } });
 }
 function _createMainSeries() {
@@ -3188,9 +3188,9 @@ function _bindSidebarTabs() {
 // 휴대폰(폭 600 이하): 보조 창을 낮추고 가격 차트는 화면 높이의 45% 이상 (12-03 — 점수 상자·버튼에 가려 캔들이 안 보였음)
 function _isPhone() { return window.innerWidth <= 600; }
 
-function _setSimpleView(on) {
+function _setSimpleView(on, save = true) {
   _simpleView = on;
-  _saveSimpleView();
+  if (save) _saveSimpleView();
   const next = on ? new Set(_SIMPLE_INDS) : _loadActiveInds();
   _activeInds.clear(); next.forEach(id => _activeInds.add(id));
   _syncSimpleBtn();
@@ -3212,6 +3212,17 @@ function _initSimpleBtn() {
   after.insertAdjacentElement('beforebegin', b);
   _syncSimpleBtn();
 }
+// QA64 R1: 간단 보기 중 가로로 돌려 폭이 600을 넘으면 버튼이 숨으므로 전체 지표로 보여 주고(기억한 CHM은 그대로),
+// 다시 세로(600 이하)가 되면 기억한 대로 간단 보기로 돌아간다.
+let _simpleWide = window.innerWidth > 600;
+window.addEventListener('resize', () => {
+  const wide = window.innerWidth > 600;
+  if (wide === _simpleWide) return;
+  _simpleWide = wide;
+  let want = false;
+  if (!wide) { try { const v = JSON.parse(localStorage.getItem(_CHM_KEY) || 'null'); want = v ? !!v.simple : true; } catch { want = true; } }
+  if (want !== _simpleView) _setSimpleView(want, false);
+});
 document.addEventListener('DOMContentLoaded', _initSimpleBtn);
 if (document.readyState !== 'loading') setTimeout(_initSimpleBtn, 0);
 function _panelH() { return _isPhone() ? 80 : 95; }
