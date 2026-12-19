@@ -592,7 +592,7 @@ function _drRenderWeekend(curKind) {
           ? `<b>${_drE((d.big3 || []).map(x => x.name).join('·'))}</b> <span class="dr-wk-muted">등 큰 종목</span>`
           : `<b>${_drE(L.name || '')}</b> <b class="${ls.cls}">${_drE(ls.txt)}</b>`;
         const why = d.type === 'bigcaps'
-          ? `→ ${_drE(d.sector)} 업종 <b class="${cs.cls}">${_drE(cs.txt)}</b>는 큰 종목들이 끌었고, 오른 종목은 ${d.up}/${d.n}개.`
+          ? `→ ${_drE(d.sector)} 업종 <b class="${cs.cls}">${_drE(cs.txt)}</b>는 큰 종목들 몫 — 오른 종목은 ${d.up}/${d.n}개라 업종 전체 흐름은 아님.`
           : `→ ${_drE(d.sector)} 업종이 <b class="${cs.cls}">${_drE(cs.txt)}</b>로 보인 이유. ${_drE(L.name || '')} 빼면 <b class="${es.cls}">${_drE(es.txt)}</b> (오른 종목 ${d.up}/${d.n}).`;
         return `<div class="dr-wk-drv-it"><div class="dr-wk-drv-top"><span>${head}</span>${d.type === 'bigcaps' ? '' : `<span class="dr-wk-muted">업종 비중 ${L.weight_pct}%</span>`}</div><div class="dr-wk-drv-why">${why}</div></div>`;
       }).join('')}</div>` : '';
