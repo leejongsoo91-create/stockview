@@ -884,19 +884,56 @@ function _usWaitMsg() {
 const _SEC_ETF_MAP = { XLK: 'Technology', XLE: 'Energy', XLF: 'Finance', XLV: 'Healthcare', XLI: 'Industrial',
   XLY: 'Consumer Disc.', XLP: 'Consumer Staples', XLRE: 'Real Estate', XLU: 'Utilities', XLB: 'Materials', XLC: 'Communication' };
 let _sectorItems = null;
+function _sectorTkRoot(tk) {
+  return String(tk || '').trim().toUpperCase().split(/[\/-]/)[0];
+}
+function _sectorSameTk(r1, r2) {
+  return !!r1 && !!r2 && (r1.startsWith(r2) || r2.startsWith(r1));
+}
+function _sectorCoKey(s) {
+  let k = String(s.name || '').toLowerCase()
+    .replace(/\b(class|cl\.?|series|ser\.?)\s+[a-z0-9]+\b/g, ' ')
+    .replace(/\b(non[-\s]?voting|voting|ord(?:inary)?|common|shs|shares?|stock|adr|ads)\b/g, ' ')
+    .replace(/\./g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .replace(/^the\s+/, '');
+  const suf = /\s+(inc|incorporated|corp|corporation|co|company|companies|ltd|limited|plc|nv|sa|se|ag|lp|llc)$/;
+  for (let p; (p = k.replace(suf, '').trim()) !== k;) k = p;
+  return k || _sectorTkRoot(s.ticker);
+}
 function _sectorLeaders(etf) {
   const sec = _SEC_ETF_MAP[etf];
   const src = _top.us || window._scStocks || _homeStocks || [];
   if (!sec || _isPlaceholderUs(src)) return [];
-  const seen = new Set();
+  const seen = new Map();
   return src.filter(s => s.sector === sec && !s.non_common && s.market_cap > 0)
     .sort((a, b) => b.market_cap - a.market_cap)
-    .filter(s => { const k = s.ticker === 'GOOG' ? 'GOOGL' : s.ticker.split(/[\/-]/)[0]; if (seen.has(k)) return false; seen.add(k); return true; })   // 같은 회사 다른 주식 중복(구글 A·C주, 버크셔 A·B주)
+    .filter(s => {
+      const k = _sectorCoKey(s), r = _sectorTkRoot(s.ticker), prev = seen.get(k);
+      if (prev && prev.some(p => _sectorSameTk(p, r))) return false;
+      if (prev) prev.push(r); else seen.set(k, [r]);
+      return true;
+    })   // 같은 회사 다른 주식 중복(이름 키 같고 티커 뿌리 이어짐: 구글 A·C주, 버크셔 A·B주, 폭스·뉴스코프 등)
     .slice(0, 4);
 }
 function renderSectorPerf(items) {
   const el = document.getElementById('sector-perf-grid');
   if (!el) return;
+  if (!el._bound) {
+    el._bound = true;
+    el.addEventListener('click', e => {
+      const t = e.target?.closest?.('[data-tk]');
+      if (t && el.contains(t) && t.dataset.tk) navigateToChart(t.dataset.tk);
+    });
+    el.addEventListener('keydown', e => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const t = e.target?.closest?.('[data-tk]');
+      if (!t || !el.contains(t) || !t.dataset.tk) return;
+      e.preventDefault();
+      navigateToChart(t.dataset.tk);
+    });
+  }
   if (items) _sectorItems = items;
   items = _sectorItems;
   if (!items || !items.length) {
@@ -909,12 +946,14 @@ function renderSectorPerf(items) {
     const cls = colorCls(pct);
     const lead = _sectorLeaders(etf).map(s => {
       const cp = s.change_pct || 0, ch = s.change || 0;
-      return `<div class="hs-stock" onclick="event.stopPropagation();navigateToChart('${s.ticker}')" title="${_escHtml(s.name || '')} — 눌러서 차트">
-        <span class="hs-tk">${s.ticker}</span><span class="hs-nm">${_escHtml(usKoName(s) || '')}</span>
+      const tk = _escHtml(s.ticker);
+      return `<div class="hs-stock" role="button" tabindex="0" data-tk="${tk}" title="${_escHtml(s.name || '')} — 눌러서 차트">
+        <span class="hs-tk">${tk}</span><span class="hs-nm">${_escHtml(usKoName(s) || '')}</span>
         <span class="hs-ch ${colorCls(ch)}">${sign(ch)}${ch.toFixed(2)}</span><span class="hs-pct ${colorCls(cp)}">${fmtPct(cp)}</span></div>`;
     }).join('') || '<div class="hs-stock hs-empty">종목 불러오는 중…</div>';
-    return `<div class="hs-card ${cls}" onclick="navigateToChart('${etf}')" title="${name} 섹터 ETF ${etf} — 눌러서 차트 보기">
-      <div class="hs-card-top"><span class="hs-name">${name}</span><span class="hs-etf">${etf}</span>
+    const etfEsc = _escHtml(etf), nameEsc = _escHtml(name);
+    return `<div class="hs-card ${cls}" role="button" tabindex="0" data-tk="${etfEsc}" title="${nameEsc} 섹터 ETF ${etfEsc} — 눌러서 차트 보기">
+      <div class="hs-card-top"><span class="hs-name">${nameEsc}</span><span class="hs-etf">${etfEsc}</span>
         <span class="hs-etf-pct ${cls}">${sign(pct)}${pct.toFixed(2)}%</span></div>
       <div class="hs-bar"><i class="${cls}" style="width:${(Math.abs(pct) / maxAbs * 100).toFixed(1)}%"></i></div>
       <div class="hs-list">${lead}</div>
@@ -1488,10 +1527,10 @@ function renderHomeFearGreed(fg) {
   if (b) {
     const v = fg.score;
     // 12-18 카드: 제목 / 큰 숫자 + 단계 / 0~100 눈금 위 지금 자리
-    b.innerHTML = `<div class="hm-card-top"><span class="msb-label">${_fgEmoji(v)} 공포·탐욕</span><span class="fg-badge-arrow">›</span></div>`
-      + `<div class="hm-fg-row"><span class="fg-badge-score" style="color:${_fgColor(v)}">${Math.round(v)}</span>`
-      + `<span class="fg-badge-rating" style="background:${_fgColor(v)}">${_fgKo(v)}</span></div>`
-      + `<div class="hm-fg-scale" aria-hidden="true"><i style="left:${Math.max(0, Math.min(100, v))}%"></i></div>`;
+    b.innerHTML = `<span class="hm-card-top"><span class="msb-label">${_fgEmoji(v)} 공포·탐욕</span><span class="fg-badge-arrow">›</span></span>`
+      + `<span class="hm-fg-row"><span class="fg-badge-score" style="color:${_fgColor(v)}">${Math.round(v)}</span>`
+      + `<span class="fg-badge-rating" style="background:${_fgColor(v)}">${_fgKo(v)}</span></span>`
+      + `<span class="hm-fg-scale" aria-hidden="true"><i style="left:${Math.max(0, Math.min(100, v))}%"></i></span>`;
     b.hidden = false;
     if (!b._bound) {
       b._bound = true;
@@ -1744,7 +1783,7 @@ function renderEconomicCalendar(events, elId = 'eco-cal-body') {
         <span class="eco-day">${dayLabel}</span>
         <span class="eco-dot-wrap">${dot}</span>
         <span class="eco-icon">${icon}</span>
-        <span class="eco-event">${koEcoEvent(ev.event)}</span>
+        <span class="eco-event">${_escHtml(koEcoEvent(ev.event))}</span>
         <span class="eco-cat">${ECO_CAT_KO[ev.category] || ev.category}</span>
       </div>`;
     }).join('');
@@ -1765,11 +1804,11 @@ async function loadHomeEcoBadge() {
   const dday = ev => ev.is_today ? '오늘' : ev.is_tomorrow ? '내일' : `D-${ev.days_until}`;
   const sameDay = next ? _homeEco.filter(e => e.date === next.date).length : 0;
   // 12-18 카드: 제목·D-day / 가장 가까운 일정 이름 / 날짜
-  b.innerHTML = `<div class="hm-card-top"><span class="msb-label">📅 다음 경제 일정</span>` +
-    (next ? `<span class="eco-badge-when${next.is_today ? ' today' : ''}">${dday(next)}</span>` : '') + `<span class="fg-badge-arrow">›</span></div>` +
-    (next ? `<div class="eco-badge-ev">${_IMP_DOT[next.importance] || ''}${koEcoEvent(next.event)}</div>` +
-            `<div class="hm-card-sub">${next.date || ''}${sameDay > 1 ? ` · 같은 날 ${sameDay - 1}건 더` : ''}</div>`
-          : `<div class="eco-badge-ev">3주 안 일정 없음</div>`);
+  b.innerHTML = `<span class="hm-card-top"><span class="msb-label">📅 다음 경제 일정</span>` +
+    (next ? `<span class="eco-badge-when${next.is_today ? ' today' : ''}">${dday(next)}</span>` : '') + `<span class="fg-badge-arrow">›</span></span>` +
+    (next ? `<span class="eco-badge-ev">${_IMP_DOT[next.importance] || ''}${_escHtml(koEcoEvent(next.event))}</span>` +
+            `<span class="hm-card-sub">${_escHtml(next.date || '')}${sameDay > 1 ? ` · 같은 날 ${sameDay - 1}건 더` : ''}</span>`
+          : `<span class="eco-badge-ev">3주 안 일정 없음</span>`);
   b.hidden = false;
   if (!b._bound) {
     b._bound = true;

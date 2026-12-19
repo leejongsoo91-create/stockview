@@ -399,11 +399,11 @@ button.hm-card:hover, .hm-cards button.hm-card:focus-visible { border-color: var
 .hm-card-nums b { font-size: 14px; font-weight: 800; }
 .hm-fg-row { display: flex; align-items: center; gap: 8px; }
 .hm-fg-row .fg-badge-score { font-size: 26px; line-height: 1; }
-.hm-fg-scale { position: relative; height: 6px; border-radius: 3px;
+.hm-fg-scale { display: block; position: relative; height: 6px; border-radius: 3px;
   background: linear-gradient(90deg, var(--fg-c1), var(--fg-c2), var(--fg-c3), var(--fg-c4), var(--fg-c5)); opacity: .85; }
 .hm-fg-scale i { position: absolute; top: -3px; width: 4px; height: 12px; margin-left: -2px; border-radius: 2px; background: var(--text); box-shadow: 0 0 0 2px var(--bg-card); }
 .hm-card .eco-badge-ev { font-size: 14px; font-weight: 700; max-width: none; display: flex; }
-.hm-card-sub { font-size: 11px; color: var(--muted); }
+.hm-card-sub { display: block; font-size: 11px; color: var(--muted); }
 .hm-card .eco-badge-when { margin-left: auto; }
 .hm-card .eco-badge-when + .fg-badge-arrow { margin-left: 0; }
 @media (max-width: 1100px) { .hm-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
