@@ -2287,7 +2287,9 @@ def fetch_heatmap_perf(tickers: list[str], period: str = "1w", max_workers: int 
             closes = [c for c in closes if c is not None]
             if len(closes) < 2:
                 return None
-            perf = round((closes[-1] / closes[0] - 1) * 100, 2)
+            # 12-19: 기준은 기간 시작 전 종가(chartPreviousClose). closes[0](첫날 종가)이면 1주가 4일치만 됐다
+            base = (res.get("meta") or {}).get("chartPreviousClose") or closes[0]
+            perf = round((closes[-1] / base - 1) * 100, 2)
             return ticker, perf
         except Exception:
             return None
