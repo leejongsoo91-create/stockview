@@ -88,6 +88,18 @@ function _lwTimeFmt(t) {
   return _barTimeLabel(t);
 }
 
+// 시간 눈금도 같은 기준(이 기기 시각, 한국이면 KST) — QA65 T1: 라이브러리 기본 눈금은 UTC라 분봉에서 십자선과 9시간 달랐음.
+// 일봉(문자열·{year,month,day})은 null → 라이브러리 기본(10월·2027년) 그대로.
+function _lwTickFmt(t, type) {
+  if (typeof t !== 'number') return null;
+  const d = new Date(t * 1000), p2 = n => String(n).padStart(2, '0');
+  if (type === 0) return String(d.getFullYear());
+  if (type === 1) return `${d.getMonth() + 1}월`;
+  if (type === 2) return `${d.getDate()}일`;
+  return `${p2(d.getHours())}:${p2(d.getMinutes())}${type === 4 ? ':' + p2(d.getSeconds()) : ''}`;
+}
+const _LW_LOC = { localization: { timeFormatter: _lwTimeFmt } };
+
 // 차트 왼쪽 위 작은 글자: 마우스가 가리킨 봉(없으면 마지막 봉)의 거래량·거래대금·평소 대비 배수
 let _volLegendEl = null;
 // 12-19 사용자 「선을 갖다 대면 등락 퍼센트가 보이면」: 가리킨 봉의 가격·전 봉 대비 등락
@@ -469,7 +481,7 @@ function _createLWChart() {
   _lwChart = LightweightCharts.createChart(container, {
     width:  W,
     height: H,
-    localization: { timeFormatter: _lwTimeFmt },   // 12-19 십자선 아래 날짜: 「02 12월 '26 00:00:00」 → 「26.12.02」·「12/2 14:30」
+    ..._LW_LOC,   // 12-19 십자선 아래 날짜: 「02 12월 '26 00:00:00」 → 「26.12.02」·「12/2 14:30」
     layout: {
       background: { type: 'solid', color: _CH.bg },
       textColor:  _CH.fg,
@@ -489,6 +501,7 @@ function _createLWChart() {
       scaleMargins: { top: 0.08, bottom: 0.22 },
     },
     timeScale: {
+      tickMarkFormatter: _lwTickFmt,
       borderColor: _CH.border,
       timeVisible: true,
       fixLeftEdge: true,
@@ -3006,12 +3019,13 @@ function _mcCreate(i) {
     <div class="mc-box"></div>`;
   const box = el.querySelector('.mc-box');
   const chart = LightweightCharts.createChart(box, {
+    ..._LW_LOC,
     width: box.clientWidth || 400, height: 240,
     layout: { background: { type: 'solid', color: _CH.bg }, textColor: _CH.fg, fontSize: 11 },
     grid: { vertLines: { color: _CH.grid }, horzLines: { color: _CH.grid } },
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
     rightPriceScale: { borderColor: _CH.border, scaleMargins: { top: 0.08, bottom: 0.06 } },
-    timeScale: { borderColor: _CH.border, timeVisible: true, rightOffset: 5 },
+    timeScale: { borderColor: _CH.border, timeVisible: true, rightOffset: 5, tickMarkFormatter: _lwTickFmt },
     handleScale: { axisPressedMouseMove: false },
   });
   const bg = chart.addHistogramSeries({ priceScaleId: 'sigbg', priceLineVisible: false, lastValueVisible: false,
@@ -3342,13 +3356,14 @@ function _resizeChartGrid() {
 function _createRSIChart() {
   const container = document.getElementById('rsi-chart');
   _rsiChart = LightweightCharts.createChart(container, {
+    ..._LW_LOC,
     width:  container.clientWidth || 900,
     height: _panelH(),
     layout: { background: { type: 'solid', color: _CH.bg }, textColor: _CH.fg, fontSize: 11 },
     grid:   { vertLines: { color: _CH.grid }, horzLines: { color: _CH.grid } },
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
     rightPriceScale: { borderColor: _CH.border, scaleMargins: { top: 0.05, bottom: 0.05 } },
-    timeScale: { borderColor: _CH.border, timeVisible: false, fixLeftEdge: true }, // fixRightEdge 빼서 메인차트 rightOffset 여백과 정렬 맞춤
+    timeScale: { borderColor: _CH.border, timeVisible: false, fixLeftEdge: true, tickMarkFormatter: _lwTickFmt }, // fixRightEdge 빼서 메인차트 rightOffset 여백과 정렬 맞춤
     handleScroll: false,
     handleScale: false,
   });
@@ -3362,13 +3377,14 @@ function _createRSIChart() {
 function _createMACDChart() {
   const container = document.getElementById('macd-chart');
   _macdChart = LightweightCharts.createChart(container, {
+    ..._LW_LOC,
     width:  container.clientWidth || 900,
     height: _panelH(),
     layout: { background: { type: 'solid', color: _CH.bg }, textColor: _CH.fg, fontSize: 11 },
     grid:   { vertLines: { color: _CH.grid }, horzLines: { color: _CH.grid } },
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
     rightPriceScale: { borderColor: _CH.border, scaleMargins: { top: 0.15, bottom: 0.15 } },
-    timeScale: { borderColor: _CH.border, timeVisible: false, fixLeftEdge: true }, // fixRightEdge 빼서 메인차트 rightOffset 여백과 정렬 맞춤
+    timeScale: { borderColor: _CH.border, timeVisible: false, fixLeftEdge: true, tickMarkFormatter: _lwTickFmt }, // fixRightEdge 빼서 메인차트 rightOffset 여백과 정렬 맞춤
     handleScroll: false,
     handleScale: false,
   });
@@ -3388,13 +3404,14 @@ function _createMACDChart() {
 function _createSTOChart() {
   const container = document.getElementById('sto-chart');
   _stoChart = LightweightCharts.createChart(container, {
+    ..._LW_LOC,
     width:  container.clientWidth || 900,
     height: _panelH(),
     layout: { background: { type: 'solid', color: _CH.bg }, textColor: _CH.fg, fontSize: 11 },
     grid:   { vertLines: { color: _CH.grid }, horzLines: { color: _CH.grid } },
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
     rightPriceScale: { borderColor: _CH.border, scaleMargins: { top: 0.05, bottom: 0.05 } },
-    timeScale: { borderColor: _CH.border, timeVisible: false, fixLeftEdge: true }, // fixRightEdge 빼서 메인차트 rightOffset 여백과 정렬 맞춤
+    timeScale: { borderColor: _CH.border, timeVisible: false, fixLeftEdge: true, tickMarkFormatter: _lwTickFmt }, // fixRightEdge 빼서 메인차트 rightOffset 여백과 정렬 맞춤
     handleScroll: false,
     handleScale: false,
   });
