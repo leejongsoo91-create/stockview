@@ -436,7 +436,7 @@ function _drRenderWeekend(curKind) {
     refVal[x.id] = isYield(x.name) && x.end_value != null && x.start_value != null
       ? `주간 ${bp(x.end_value - x.start_value)}` : week(x.week_change_pct);
   });
-  (WS.kr_sectors || []).forEach(x => { if (x.id && x.week_pct != null) refVal[x.id] = week(x.week_pct); });
+  (WS.kr_sectors || []).concat(WS.kr_sector_drivers || []).forEach(x => { if (x.id && x.week_pct != null) refVal[x.id] = week(x.week_pct); });
   (WS.kr_stocks || []).concat(WS.us_stocks || []).forEach(x => { if (x.id && x.week_pct != null) refVal[x.id] = week(x.week_pct); });
   ((M.my_stocks_data || {}).items || []).forEach(x => { if (x.id && x.week_pct != null) refVal[x.id] = week(x.week_pct); });
 
@@ -578,11 +578,29 @@ function _drRenderWeekend(curKind) {
           const stSg = _drWkSign(st.week_pct, 1);
           return `<div class="dr-wk-st"><span class="dr-wk-st-nm" title="${_drE(st.name)}">${_drE(st.name)}</span><b class="${st.week_pct != null ? stSg.cls : 'dr-wk-muted'}">${st.week_pct != null ? _drE(stSg.txt) : '—'}</b></div>`;
         }).join('');
-        return `<div class="dr-wk-secc"><div class="dr-wk-sech" style="background:${bg}"><b class="dr-wk-st-nm" title="${_drE(sc.sector)}">${_drE(sc.sector)}</b><b>${_drE(sg.txt)}</b></div><div class="dr-wk-secb">${stHtml || '<div class="dr-wk-muted">자료 없음</div>'}</div></div>`;
+        // 12-19 시안 B: 오른 종목 수 막대 — 업종 전체가 움직였는지 한눈에
+        const br = sc.n ? `<div class="dr-wk-secbr"><div class="dr-wk-secbr-bar ${v < 0 ? 'dn' : ''}"><i style="width:${Math.round((sc.up || 0) / sc.n * 100)}%"></i></div><span>${sc.up}/${sc.n}종목 상승</span></div>` : '';
+        return `<div class="dr-wk-secc"><div class="dr-wk-sech" style="background:${bg}"><b class="dr-wk-st-nm" title="${_drE(sc.sector)}">${_drE(sc.sector)}</b><b>${_drE(sg.txt)}</b></div>${br}<div class="dr-wk-secb">${stHtml || '<div class="dr-wk-muted">자료 없음</div>'}</div></div>`;
       }).join('');
       const restHtml = (secW.rest || []).length ? `<details class="dr-fold" style="margin-top:8px"><summary>나머지 업종 ${secW.rest.length}개 보기</summary><p class="dr-wk-muted" style="margin:6px 0 0">${secW.rest.map(r => `${_drE(r.sector)} ${_drWkSign(r.week_pct, 1).txt}`).join(' · ')}</p></details>` : '';
       const easy = R.sector_easy && R.sector_easy.text ? `<div class="dr-wk-easy">💡 <b>쉽게:</b> ${_drE(_drClean(R.sector_easy.text))} ${_drSrcBtn(R.sector_easy.src)}</div>` : '';
-      left.push(`<section class="dr-wk-card"><h3>🔥 업종 강약 · 대표 종목</h3><p class="dr-wk-d">업종 머리 색이 진할수록 많이 움직였어요. 아래는 시총 상위 4종목 주간 등락(주초 자료 없는 종목은 —).</p><div class="dr-wk-secg">${cardHtml}</div>${easy}${restHtml}</section>`);
+      const hasBr = secCards.some(x => x.n);
+      const drv = secW.drivers || [];
+      const drvHtml = drv.length ? `<h4 class="dr-wk-drv-h">⚡ 업종 숫자를 끌고 간 종목</h4><p class="dr-wk-d">한 종목(또는 큰 종목 몇 개) 때문에 업종 전체가 움직인 것처럼 보인 곳</p><div class="dr-wk-drv">${drv.map(d => {
+        const L = d.lead || {}, ls = _drWkSign(L.week_pct, 1), cs = _drWkSign(d.week_pct, 1), es = _drWkSign(d.ex_lead_pct, 1);
+        const head = d.type === 'bigcaps'
+          ? `<b>${_drE((d.big3 || []).map(x => x.name).join('·'))}</b> <span class="dr-wk-muted">등 큰 종목</span>`
+          : `<b>${_drE(L.name || '')}</b> <b class="${ls.cls}">${_drE(ls.txt)}</b>`;
+        const why = d.type === 'bigcaps'
+          ? `→ ${_drE(d.sector)} 업종 <b class="${cs.cls}">${_drE(cs.txt)}</b>는 큰 종목들이 끌었고, 오른 종목은 ${d.up}/${d.n}개.`
+          : `→ ${_drE(d.sector)} 업종이 <b class="${cs.cls}">${_drE(cs.txt)}</b>로 보인 이유. ${_drE(L.name || '')} 빼면 <b class="${es.cls}">${_drE(es.txt)}</b> (오른 종목 ${d.up}/${d.n}).`;
+        return `<div class="dr-wk-drv-it"><div class="dr-wk-drv-top"><span>${head}</span>${d.type === 'bigcaps' ? '' : `<span class="dr-wk-muted">업종 비중 ${L.weight_pct}%</span>`}</div><div class="dr-wk-drv-why">${why}</div></div>`;
+      }).join('')}</div>` : '';
+      const title = hasBr ? '🔥 업종 흐름' : '🔥 업종 강약 · 대표 종목';
+      const desc = hasBr
+        ? '업종 전체가 움직인 곳만 — 1위 종목을 빼도 같은 방향이고 대부분 함께 오르거나(60%↑) 내린(40%↓) 업종. 아래는 시총 상위 종목 주간 등락.'
+        : '업종 머리 색이 진할수록 많이 움직였어요. 아래는 시총 상위 4종목 주간 등락(주초 자료 없는 종목은 —).';
+      left.push(`<section class="dr-wk-card"><h3>${title}</h3><p class="dr-wk-d">${desc}</p><div class="dr-wk-secg">${cardHtml}</div>${easy}${drvHtml}${restHtml}</section>`);
     }
     left.push(renderNewsGroupsCard('🗞 이번 주 주요 뉴스', '분야별 · 「왜 중요?」만 읽어도 흐름이 잡혀요'));
 

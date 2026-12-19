@@ -5424,3 +5424,18 @@ tr.earn-date-flash td {
 .mk-row .mk-breadth, .mk-breadth { margin-top: 4px; }
 .mk-breadth .mk-note { grid-column: 2; }
 @media (max-width: 760px) { .mk-breadth .mk-note { grid-column: 2; } }
+
+/* 12-19 주말판 업종 흐름(시안 B): 오른 종목 막대 · 업종 숫자를 끌고 간 종목 */
+.dr-wk-secbr { padding: 6px 10px 0; font-size: 12px; color: var(--muted); }
+.dr-wk-secbr-bar { height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; margin-bottom: 3px; }
+.dr-wk-secbr-bar i { display: block; height: 100%; background: var(--up); opacity: .75; }
+.dr-wk-secbr-bar.dn i { background: var(--down); }
+.dr-wk-drv-h { font-size: 14.5px; margin: 16px 0 2px; }
+.dr-wk-drv { display: grid; gap: 7px; }
+.dr-wk-drv-it { border: 1px solid var(--border); border-radius: 10px; padding: 8px 11px; }
+.dr-wk-drv-top { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; }
+.dr-wk-drv-top .dr-wk-muted { font-size: 12px; white-space: nowrap; }
+.dr-wk-drv-why { font-size: 12.5px; color: var(--muted); margin-top: 3px; line-height: 1.5; }
+@media (max-width: 760px) {
+  .dr-wk-secb .dr-wk-st:nth-child(n+3) { display: none; }   /* 휴대폰은 대표 종목 2개 */
+}
