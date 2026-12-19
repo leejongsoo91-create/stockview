@@ -422,7 +422,7 @@ function _drRenderWeekend(curKind) {
   // facts 번호 -> 짧은 숫자 문자열 맵 (hits[].ref 해석용)
   // 12-19: 칩마다 「하루」·「주간」을 붙이고, 금리는 %가 아니라 bp(0.01%p)로 — 표(주간)와 칩(하루)이 섞여 헷갈리던 것
   const refVal = {};
-  const isYield = n => /Yield|금리/.test(String(n || ''));
+  const isYield = n => /^\d+Y Yield$|10년물 금리|국채.*금리/.test(String(n || ''));   // QA61 C1: 「High Yield」 같은 이름은 제외
   const bp = d => `${d >= 0 ? '+' : '−'}${Math.abs(Math.round(d * 100))}bp`;
   const day = x => isYield(x.name) && x.change != null ? `하루 ${bp(x.change)}` : `하루 ${_drWkSign(x.change_pct).txt}`;
   const week = v => `주간 ${_drWkSign(v).txt}`;
