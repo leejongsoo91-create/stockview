@@ -476,7 +476,7 @@ function _drRenderWeekend(curKind) {
     const tblRows = rows.map(r => {
       const pct = mode === 'week' ? r.week_pct : (mode === 'weekend' ? (r.weekend_pct != null ? r.weekend_pct : r.day_pct) : r.day_pct);
       const sg = _drWkSign(pct, 1);
-      const nowS = r.value_usd != null ? `$${Number(r.value_usd).toLocaleString('en-US', { maximumFractionDigits: 0 })}` : '자료 없음';
+      const nowS = r.value_usd != null ? `$${Number(r.value_usd).toLocaleString('en-US', { maximumFractionDigits: Math.abs(r.value_usd) < 10 ? 3 : 0 })}` : '자료 없음';
       return `<tr><td><b>${_drE(r.name)}</b></td><td class="${sg.cls} dr-wk-b">${_drE(sg.txt)}</td><td>${_drE(nowS)}</td><td class="dr-wk-muted">${_drE(r.note || '')}</td></tr>`;
     }).join('');
     const items = (crR.items || []).map(x => renderNewsItem(x, '크립토')).join('');
