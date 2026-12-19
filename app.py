@@ -4604,6 +4604,21 @@ def heatmap_perf():
     return jsonify(perf or {})
 
 
+@app.route("/api/week-perf")
+def week_perf():
+    """이번 주 등락(주말판용, 12-19): {ticker: [주간 %, 종가, 하루 %, 날짜]} — 월요일 전 마지막 종가 기준, 같은 야후 일봉."""
+    is_kr = request.args.get("market", "us") == "kr"
+    key = f"week_perf_{'kr' if is_kr else 'us'}"
+    cached = cache.get_fresh(key)
+    if cached is not None:
+        return jsonify(cached)
+    stocks = (cache.get("kr_stocks") or []) if is_kr else (cache.get("stocks") or STOCKS)
+    tickers = [s["ticker"] for s in stocks if s.get("ticker")]
+    perf = df.fetch_week_perf(tickers)
+    cache.set(key, perf or {}, ttl=3600 if len(perf) >= len(tickers) * 0.5 else 60)
+    return jsonify(perf or {})
+
+
 @app.route("/api/sector-etf")
 def sector_etf():
     """홈 섹터 줄: S&P 500 섹터 ETF 11개 등락률 (1d·1w·1m). 요청 11번 — 1분 캐시."""

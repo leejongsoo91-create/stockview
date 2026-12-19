@@ -2307,6 +2307,53 @@ def fetch_heatmap_perf(tickers: list[str], period: str = "1w", max_workers: int 
     return result
 
 
+def fetch_week_perf(tickers: list[str], max_workers: int = 80) -> dict[str, list]:
+    """이번 주 등락(12-19, 주말판용): 마지막 봉이 있는 주의 월요일 전 마지막 종가 기준.
+    range=5d(최근 5거래일)는 휴장 주에 지난주까지 넘어가므로 1개월 일봉에서 직접 고른다.
+    값: {ticker: [주간 등락%, 마지막 종가, 마지막 날 등락%, 마지막 봉 날짜]} — 모두 같은 야후 일봉(정규장 종가)."""
+    rate_limited = 0
+
+    def _fetch_one(ticker: str):
+        nonlocal rate_limited
+        url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{yahoo_symbol(ticker)}"
+               f"?interval=1d&range=1mo")
+        try:
+            r = requests.get(url, headers=YF_HEADERS, timeout=8)
+            if r.status_code == 429:
+                rate_limited += 1
+                return None
+            r.raise_for_status()
+            res = r.json()["chart"]["result"][0]
+            off = int((res.get("meta") or {}).get("gmtoffset") or 0)
+            ts = res.get("timestamp") or []
+            closes = res["indicators"]["quote"][0].get("close", [])
+            bars = [(datetime.fromtimestamp(t + off, tz=timezone.utc).date(), c)
+                    for t, c in zip(ts, closes) if c is not None]
+            if len(bars) < 2:
+                return None
+            last_d, last_c = bars[-1]
+            monday = last_d - timedelta(days=last_d.weekday())
+            before = [c for d, c in bars if d < monday]
+            if not before:
+                return None
+            base = before[-1]
+            prev = bars[-2][1]
+            return ticker, [round((last_c / base - 1) * 100, 2), round(last_c, 4),
+                            round((last_c / prev - 1) * 100, 2), last_d.isoformat()]
+        except Exception:
+            return None
+
+    result: dict[str, list] = {}
+    with ThreadPoolExecutor(max_workers=max_workers) as ex:
+        for fut in as_completed([ex.submit(_fetch_one, t) for t in tickers]):
+            res = fut.result()
+            if res:
+                result[res[0]] = res[1]
+    rl_note = f", 429 차단 {rate_limited}건" if rate_limited else ""
+    log.info(f"fetch_week_perf: {len(result)}/{len(tickers)}개 성공{rl_note}")
+    return result
+
+
 def fetch_all_market_caps(tickers: list[str], max_workers: int = 25) -> dict[str, float]:
     """
     S&P500 전체 시가총액 수집 (Yahoo Finance HTML 병렬 파싱).
