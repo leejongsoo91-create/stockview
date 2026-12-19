@@ -420,23 +420,33 @@ function _drRenderWeekend(curKind) {
   const tko = R.titles_ko || {};
 
   // facts 번호 -> 짧은 숫자 문자열 맵 (hits[].ref 해석용)
+  // 12-19: 칩마다 「하루」·「주간」을 붙이고, 금리는 %가 아니라 bp(0.01%p)로 — 표(주간)와 칩(하루)이 섞여 헷갈리던 것
   const refVal = {};
-  (M.indices || []).forEach(x => { if (x.id && x.change_pct != null) refVal[x.id] = _drWkSign(x.change_pct).txt; });
-  (M.kr_news || []).forEach(x => { if (x.id && x.change_pct != null) refVal[x.id] = _drWkSign(x.change_pct).txt; });
-  (M.crypto || []).forEach(x => { if (x.id && x.change_pct != null) refVal[x.id] = _drWkSign(x.change_pct).txt; });
-  (M.bigtech || []).forEach(x => { if (x.id && x.change_pct != null) refVal[x.id] = _drWkSign(x.change_pct).txt; });
-  (M.kr_peers || []).forEach(x => { if (x.id && x.change_pct != null) refVal[x.id] = _drWkSign(x.change_pct).txt; });
-  (WS.indices || []).forEach(x => { if (x.id && x.week_change_pct != null) refVal[x.id] = _drWkSign(x.week_change_pct).txt; });
-  (WS.kr_sectors || []).forEach(x => { if (x.id && x.week_pct != null) refVal[x.id] = _drWkSign(x.week_pct).txt; });
-  (WS.kr_stocks || []).concat(WS.us_stocks || []).forEach(x => { if (x.id && x.week_pct != null) refVal[x.id] = _drWkSign(x.week_pct).txt; });
-  ((M.my_stocks_data || {}).items || []).forEach(x => { if (x.id && x.week_pct != null) refVal[x.id] = _drWkSign(x.week_pct).txt; });
+  const isYield = n => /Yield|금리/.test(String(n || ''));
+  const bp = d => `${d >= 0 ? '+' : '−'}${Math.abs(Math.round(d * 100))}bp`;
+  const day = x => isYield(x.name) && x.change != null ? `하루 ${bp(x.change)}` : `하루 ${_drWkSign(x.change_pct).txt}`;
+  const week = v => `주간 ${_drWkSign(v).txt}`;
+  (M.indices || []).forEach(x => { if (x.id && x.change_pct != null) refVal[x.id] = day(x); });
+  (M.kr_news || []).forEach(x => { if (x.id && x.change_pct != null) refVal[x.id] = day(x); });
+  (M.crypto || []).forEach(x => { if (x.id && x.change_pct != null) refVal[x.id] = day(x); });
+  (M.bigtech || []).forEach(x => { if (x.id && x.change_pct != null) refVal[x.id] = day(x); });
+  (M.kr_peers || []).forEach(x => { if (x.id && x.change_pct != null) refVal[x.id] = day(x); });
+  (WS.indices || []).forEach(x => {
+    if (!x.id || x.week_change_pct == null) return;
+    refVal[x.id] = isYield(x.name) && x.end_value != null && x.start_value != null
+      ? `주간 ${bp(x.end_value - x.start_value)}` : week(x.week_change_pct);
+  });
+  (WS.kr_sectors || []).forEach(x => { if (x.id && x.week_pct != null) refVal[x.id] = week(x.week_pct); });
+  (WS.kr_stocks || []).concat(WS.us_stocks || []).forEach(x => { if (x.id && x.week_pct != null) refVal[x.id] = week(x.week_pct); });
+  ((M.my_stocks_data || {}).items || []).forEach(x => { if (x.id && x.week_pct != null) refVal[x.id] = week(x.week_pct); });
 
   const regCls = r => r === '미국' ? 'us' : r === '국내' ? 'kr' : r === 'AI' ? 'ai' : r === '크립토' ? 'cr' : 'wd';
   const fmtHit = h => {
     if (typeof h === 'string') return `<span class="dr-wk-hit">${_drE(_drClean(h))}</span>`;
     if (!h || !h.label) return '';
     const v = h.ref && refVal[h.ref] ? ` ${refVal[h.ref]}` : '';
-    return `<span class="dr-wk-hit">${_drE(_drClean(h.label))}${v ? ` <b>${_drE(v)}</b>` : ''}</span>`;
+    const lb = v ? String(h.label).replace(/\s*(주간|하루)$/, '') : h.label;   // 값에 「주간」·「하루」가 붙으므로 겹치지 않게
+    return `<span class="dr-wk-hit">${_drE(_drClean(lb))}${v ? ` <b>${_drE(v)}</b>` : ''}</span>`;
   };
   const renderNewsItem = (it, forceRegion) => {
     if (!it) return '';
