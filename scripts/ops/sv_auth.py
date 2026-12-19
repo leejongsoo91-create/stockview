@@ -75,7 +75,7 @@ def log(entry):
 
 
 def read_input():
-    raw = sys.stdin.read(400_000)
+    raw = sys.stdin.read(500_000)   # PNG 300KB의 base64(약 400KB)가 들어가게
     try:
         d = json.loads(raw)
     except Exception:
@@ -373,6 +373,7 @@ def cmd_smtp_console():
         refuse("보내는 주소는 Gmail만")
     if not re.match(r"^[a-z]{16}$", pw):
         refuse("앱 비밀번호는 영소문자 16자리")
+    lock()                                     # 입력을 다 받은 뒤에 잠금(기다리는 동안 개발 CT 요청을 막지 않게)
     conf = open(CONF, encoding="utf-8").read()
     notifier_new = ("notifier:\n  smtp:\n    address: 'submission://smtp.gmail.com:587'\n"
                     f"    username: '{user}'\n    sender: '{name} <{user}>'\n    subject: '[StockView] {{title}}'\n")
@@ -397,8 +398,8 @@ def cmd_smtp_console():
         drop = drop.rstrip("\n") + "\n" + line
     try:
         bk = apply_config(conf, drop)
-    except SystemExit:
-        # QA70 S4: 설정이 되돌려졌으면 비밀값도 되돌림 — 남으면 다음 설정 검사가 계속 실패할 수 있음
+    except BaseException:
+        # QA70 S4 (Ctrl-C 포함): 설정이 되돌려졌으면 비밀값도 되돌림 — 남으면 다음 설정 검사가 계속 실패할 수 있음
         if old_sec is None:
             os.remove(sec)
         else:
@@ -411,12 +412,22 @@ def cmd_smtp_console():
     done({"ok": True, "op": "smtp", "backup": bk})
 
 
-CMD = sys.argv[1] if len(sys.argv) > 1 else ""
-if __name__ == "__main__":
+_LOCK = None
+
+
+def lock():
+    """QA70 S3: 동시에 온 요청을 한 줄로 — 유실·하루 제한 우회 막기."""
+    global _LOCK
     import fcntl
     os.makedirs(STATE, mode=0o700, exist_ok=True)
-    _lock = open(f"{STATE}/lock", "w")
-    fcntl.flock(_lock, fcntl.LOCK_EX)          # QA70 S3: 동시에 온 요청을 한 줄로 — 유실·하루 제한 우회 막기
+    _LOCK = open(f"{STATE}/lock", "w")
+    fcntl.flock(_LOCK, fcntl.LOCK_EX)
+
+
+CMD = sys.argv[1] if len(sys.argv) > 1 else ""
+if __name__ == "__main__":
+    if CMD != "smtp-console":
+        lock()
     if CMD == "smtp-console":
         cmd_smtp_console()
     elif CMD == "backup":
