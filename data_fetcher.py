@@ -420,7 +420,8 @@ def fetch_us_list_naver(limit: int = 5000) -> list[dict]:
         if ticker in seen:
             continue
         seen.add(ticker)
-        sector = _TRBC_SECTOR.get(str(s.get("reutersIndustryCode") or "")[:2], "Other")
+        trbc = str(s.get("reutersIndustryCode") or "")
+        sector = _TRBC_SECTOR.get(trbc[:2], "Other")
         if ticker in _TICKER_OVERRIDE:
             sector, industry = _TICKER_OVERRIDE[ticker]
         else:
@@ -432,7 +433,8 @@ def fetch_us_list_naver(limit: int = 5000) -> list[dict]:
             "change_pct": _naver_num(s.get("fluctuationsRatioRaw")) or 0.0,
             "volume": int(_naver_num(s.get("accumulatedTradingVolumeRaw")) or 0),
             "market_cap": round(mv / 1e9, 2), "pe": None, "eps": None, "week52_high": None, "week52_low": None,
-            "non_common": is_non_common(ticker, name), "list_src": "naver",
+            # 로이터 555010 = 폐쇄형 펀드·BDC 등 집합투자(12-19 QA58: 314개) — 보통주 아님으로 표시
+            "non_common": is_non_common(ticker, name) or trbc.startswith("555010"), "list_src": "naver",
         })
     out.sort(key=lambda x: x["market_cap"] or 0, reverse=True)
     out = out[:limit]
@@ -769,7 +771,8 @@ def _nasdaq_pref_to_yahoo(sym: str) -> str:
 def is_non_common(ticker: str, name: str) -> bool:
     """워런트·권리·유닛·우선주·채권 등 보통주가 아닌 증권이면 True."""
     t = (ticker or "").upper()
-    if t.endswith(".WS") or t.endswith("/WS") or re.search(r"-P[A-Z]?$", t):
+    # /PR?: 네이버 우선주 표기(JPM/PRC·BA/PRA, 12-19 QA58) — Nasdaq은 -P? 로 바꿔 받음
+    if t.endswith(".WS") or t.endswith("/WS") or re.search(r"-P[A-Z]?$|/PR[A-Z]?$", t):
         return True
     # "Holding L.P.  Units"처럼 공백이 겹친 이름이 있어 정리 후 판별 (lookbehind는 고정 폭)
     return bool(_NON_COMMON_NAME_RE.search(re.sub(r"\s+", " ", name or "")))

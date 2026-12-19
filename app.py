@@ -324,7 +324,7 @@ def _apply_market_caps(stocks: list[dict]) -> list[dict]:
     return [{**s, "market_cap": market_caps.get(s["ticker"], s.get("market_cap"))} for s in stocks]
 
 
-_us_list_retry = [0.0]   # 적은 목록(S&P 500 폴백)일 때 Nasdaq 다시 시도한 시각
+_us_list_retry = [0.0, 0.0]   # [Nasdaq 다시 시도한 시각, 네이버 목록 받은 시각]
 
 
 def _us_list_from_naver() -> list:
@@ -365,6 +365,18 @@ def refresh_stocks():
     retry = len(base) < 1000 and time.time() - _us_list_retry[0] >= 600
     if retry:
         _us_list_retry[0] = time.time()
+    # 네이버 목록으로 버티는 중이면 Nasdaq(실패 때 20초 대기)은 30분에 한 번만, 네이버 목록은 하루에 한 번 새로 (QA58 U3)
+    if len(base) >= 1000 and base[0].get("list_src") == "naver" and time.time() - _us_list_retry[0] < 1800:
+        if time.time() - _us_list_retry[1] >= 86400:
+            naver = _us_list_from_naver()
+            if naver:
+                _us_list_retry[1] = time.time()
+                _set_us_base(naver)
+                return
+        _set_us_base(base)
+        return
+    if len(base) >= 1000 and base[0].get("list_src") == "naver":
+        _us_list_retry[0] = time.time()
     if len(base) >= 1000 or retry:
         nasdaq = df.fetch_nasdaq_stocks(min_market_cap_b=0.0)
         if retry and nasdaq:
@@ -380,6 +392,7 @@ def refresh_stocks():
         naver = _us_list_from_naver()
         if naver:
             log.info(f"미국 종목 목록: Nasdaq 실패 → 네이버 {len(naver)}개 (전 {len(base)}개)")
+            _us_list_retry[1] = time.time()
             _set_us_base(naver)
             return
     updated = df.refresh_prices_parallel(base)
@@ -1587,7 +1600,7 @@ def _load_sp500_background():
     naver = _us_list_from_naver()
     if naver:
         _set_us_base(naver)
-        _us_list_retry[0] = time.time()
+        _us_list_retry[0] = _us_list_retry[1] = time.time()
         log.info(f"네이버 미국 종목 목록 로드: {len(naver)}개")
         return
 
@@ -1757,7 +1770,7 @@ def _breadth_count(rows: list) -> dict:
 
 def _breadth_rows(market: str) -> list:
     if market == "us":
-        return [s for s in (cache.get("stocks") or []) if s.get("ticker")]
+        return [s for s in (cache.get("stocks") or []) if s.get("ticker") and not s.get("non_common")]   # 12-19 우선주·펀드 제외
     return [s for s in (cache.get("kr_stocks") or []) if (s.get("kind") or "stock") == "stock"]   # ETF·ETN 제외
 
 
