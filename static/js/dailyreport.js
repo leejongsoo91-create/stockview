@@ -567,7 +567,8 @@ function _drRenderWeekend(curKind) {
     }
     const secW = WN.sectors_weekly || {};
     const secCards = (secW.top4 || []).concat(secW.bottom4 || []);
-    if (secCards.length) {
+    const drv = secW.drivers || [];
+    if (secCards.length || drv.length) {
       const maxS = Math.max(2, ...secCards.map(x => Math.abs(x.week_pct || 0)));
       const cardHtml = secCards.map(sc => {
         const v = Number(sc.week_pct) || 0;
@@ -584,8 +585,7 @@ function _drRenderWeekend(curKind) {
       }).join('');
       const restHtml = (secW.rest || []).length ? `<details class="dr-fold" style="margin-top:8px"><summary>나머지 업종 ${secW.rest.length}개 보기</summary><p class="dr-wk-muted" style="margin:6px 0 0">${secW.rest.map(r => `${_drE(r.sector)} ${_drWkSign(r.week_pct, 1).txt}`).join(' · ')}</p></details>` : '';
       const easy = R.sector_easy && R.sector_easy.text ? `<div class="dr-wk-easy">💡 <b>쉽게:</b> ${_drE(_drClean(R.sector_easy.text))} ${_drSrcBtn(R.sector_easy.src)}</div>` : '';
-      const hasBr = secCards.some(x => x.n);
-      const drv = secW.drivers || [];
+      const hasBr = !secCards.length || secCards.some(x => x.n);
       const drvHtml = drv.length ? `<h4 class="dr-wk-drv-h">⚡ 업종 숫자를 끌고 간 종목</h4><p class="dr-wk-d">한 종목(또는 큰 종목 몇 개) 때문에 업종 전체가 움직인 것처럼 보인 곳</p><div class="dr-wk-drv">${drv.map(d => {
         const L = d.lead || {}, ls = _drWkSign(L.week_pct, 1), cs = _drWkSign(d.week_pct, 1), es = _drWkSign(d.ex_lead_pct, 1);
         const head = d.type === 'bigcaps'
@@ -600,7 +600,10 @@ function _drRenderWeekend(curKind) {
       const desc = hasBr
         ? '업종 전체가 움직인 곳만 — 1위 종목을 빼도 같은 방향이고 대부분 함께 오르거나(60%↑) 내린(40%↓) 업종. 아래는 시총 상위 종목 주간 등락.'
         : '업종 머리 색이 진할수록 많이 움직였어요. 아래는 시총 상위 4종목 주간 등락(주초 자료 없는 종목은 —).';
-      left.push(`<section class="dr-wk-card"><h3>${title}</h3><p class="dr-wk-d">${desc}</p><div class="dr-wk-secg">${cardHtml}</div>${easy}${drvHtml}${restHtml}</section>`);
+      const flowBody = secCards.length
+        ? `<p class="dr-wk-d">${desc}</p><div class="dr-wk-secg">${cardHtml}</div>`
+        : '<p class="dr-wk-muted">이번 주는 업종 전체가 함께 움직인 곳이 없어요 — 아래 종목들이 업종 숫자를 끌었어요.</p>';
+      left.push(`<section class="dr-wk-card"><h3>${title}</h3>${flowBody}${easy}${drvHtml}${restHtml}</section>`);
     }
     left.push(renderNewsGroupsCard('🗞 이번 주 주요 뉴스', '분야별 · 「왜 중요?」만 읽어도 흐름이 잡혀요'));
 
