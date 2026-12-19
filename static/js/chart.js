@@ -112,17 +112,21 @@ function _updateXhPct(y) {
   if (!el) return;
   if (y == null && _pinnedTime != null) {   // 톡 고정 중이면 그 봉 종가 높이
     const d = _lastOhlcv.find(b => b.time === _pinnedTime);
-    if (d) y = _candleSeries.priceToCoordinate(d.close);
+    const vr = d && _lwChart.timeScale().getVisibleLogicalRange(), k = d ? _lastOhlcv.indexOf(d) : -1;
+    if (d && vr && k >= vr.from && k <= vr.to) y = _candleSeries.priceToCoordinate(d.close);   // 고정 봉이 옆으로 밀려 안 보이면 숨김
   }
   if (y == null || _compareMode || !_candleSeries) { el.hidden = true; return; }
   const price = _candleSeries.coordinateToPrice(y), c = _vsNow(price);
   if (price == null || c == null) { el.hidden = true; return; }
+  const H = el.parentElement ? el.parentElement.clientHeight : 0;
+  if (y < 0 || (H && y > H)) { el.hidden = true; return; }   // QA68 X1: 고정 봉이 밀리거나 확대돼 화면 밖이면 숨김
   let psW = 56; try { psW = _lwChart.priceScale('right').width() || psW; } catch {}
   el.hidden = false;
   el.className = 'chart-xh-pct ' + (Math.abs(c) < 0.005 ? 'flat' : c > 0 ? 'up' : 'down');
-  el.textContent = `${c > 0 ? '+' : ''}${c.toFixed(2)}%`;
-  el.style.right = (psW + 4) + 'px';
-  el.style.top = (y - 10) + 'px';
+  // X4: % 눈금(첫 봉 대비)과 헷갈리지 않게 그때는 「현재가」를 붙임
+  el.textContent = `${_scaleMode === 'pct' ? '현재가 ' : ''}${c > 0 ? '+' : ''}${c.toFixed(2)}%`;
+  el.style.right = (psW + 36) + 'px';   // X3: 줄 끝 이평선 숫자 칩(20·60, 약 30px)을 덮지 않게 그 왼쪽
+  el.style.top = Math.max(0, Math.min(y - 10, (H || 9999) - 20)) + 'px';   // X2: 위·아래 끝에서 잘리지 않게
 }   // QA67 P2: 봉 번호 대신 시간으로 기억(앞 봉이 빠진 자료로 갱신돼도 같은 봉)   // 12-19 사용자 「차트 찍을 때 바로 보이게」: 휴대폰에서 톡 친 봉(십자선 고정) — 같은 봉 다시 톡·두 번 톡톡·새 자료면 풀림   // 휴대폰 전용 — 차트 왼쪽 위 한 줄(정보 줄은 휴대폰에서 차트 아래 카드로 옮겨져 있어서)
 function _barChg(i) {
   const d = _lastOhlcv[i], p = i > 0 ? _lastOhlcv[i - 1] : null;
@@ -982,6 +986,7 @@ function _drawHiLoLabels(ts, y) {
     const rr = el.getBoundingClientRect();
     if (rr.height) topY = Math.max(topY, rr.bottom - hostTop + 16);
   }
+  if (!_isPhone() && _volLegendEl && _volLegendEl.offsetHeight < 34) topY += 22;   // QA68 참고: PC 정보 줄은 가리키면 「현재가 대비」만큼 길어져 두 줄이 될 수 있음 — 한 줄 몫 더 비움
   ctx.save();
   ctx.font = `600 ${_isPhone() ? 11 : 12}px -apple-system, "Segoe UI", "Noto Sans KR", sans-serif`;
   const one = (i, isHi) => {
@@ -1010,6 +1015,7 @@ function _drawHiLoLabels(ts, y) {
 }
 
 function _redrawIndOverlay() {
+  if (_pinnedTime != null) _updateXhPct(null);   // QA68 X1: 고정 중 밀기·확대로 세로 범위가 바뀌면 꼬리표 높이 다시
   if (!_indCtx || !_indCanvas) return;
   const dpr = window.devicePixelRatio || 1;
   _indCtx.clearRect(0, 0, _indCanvas.width / dpr, _indCanvas.height / dpr);
