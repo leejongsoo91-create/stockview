@@ -109,6 +109,17 @@ function _barChg(i) {
   if (!d || !p || !p.close) return null;
   return (d.close - p.close) / p.close * 100;
 }
+// 12-19 사용자 「봉을 터치하면 현재가 대비 퍼센트」: 그 봉 값이 현재가(마지막 봉 종가)보다 몇 % 위(+)·아래(−)인지
+function _vsNow(v) {
+  const cur = _lastOhlcv.length ? _lastOhlcv[_lastOhlcv.length - 1].close : null;
+  return cur && v != null ? (v - cur) / cur * 100 : null;
+}
+// 마지막 봉 = 「전일 대비」, 그 밖의 봉 = 「현재가 대비」
+function _cmpHtml(i) {
+  const last = i === _lastOhlcv.length - 1;
+  const c = last ? _barChg(i) : _vsNow(_lastOhlcv[i]?.close);
+  return c == null ? '' : `<small class="cpl-lab">${last ? '전일' : '현재가 대비'}</small>${_pxChgHtml(c)}`;
+}
 function _pxFmt(v) { return v == null ? '-' : fmtPrice(v, _currentTicker || ''); }
 function _pxChgHtml(c) { return c == null ? '' : `<b class="${Math.abs(c) < 0.005 ? 'flat' : colorCls(c)}">${c > 0 ? '+' : ''}${c.toFixed(2)}%</b>`; }
 function _updatePxLegend(i) {
@@ -119,7 +130,7 @@ function _updatePxLegend(i) {
   const d = _lastOhlcv[i];
   if (_compareMode || !d || !_isPhone()) { el.hidden = true; return; }
   el.hidden = false;
-  el.innerHTML = `<span class="cpl-date">${_barTimeLabel(d.time)}</span><b>${_pxFmt(d.close)}</b>${_pxChgHtml(_barChg(i))}`;
+  el.innerHTML = `<span class="cpl-date">${_barTimeLabel(d.time)}</span><b>${_pxFmt(d.close)}</b>${_cmpHtml(i)}`;
 }
 function _updateVolLegend(i) {
   _updatePxLegend(i);
@@ -130,14 +141,13 @@ function _updateVolLegend(i) {
   const d = _lastOhlcv[i];
   if (_compareMode || !d || !d.volume) { el.hidden = true; return; }
   const isKr = _isKrStock(_currentTicker || '');
-  const chg = _barChg(i);
   const avg = _avgBefore(_lastOhlcv, i, 20, b => b.volume || 0);
   const ratio = avg ? d.volume / avg : null;
   const unit = _currentInterval === '1d' ? '20일' : '20봉';
   el.hidden = false;
   el.innerHTML =
     `<span class="cvl-date">${_barTimeLabel(d.time)}</span>` +
-    `<span class="cvl-px">시 ${_pxFmt(d.open)} 고 ${_pxFmt(d.high)} 저 ${_pxFmt(d.low)} 종 <b>${_pxFmt(d.close)}</b> ${_pxChgHtml(chg)}</span>` +
+    `<span class="cvl-px">시 ${_pxFmt(d.open)} 고 ${_pxFmt(d.high)} 저 ${_pxFmt(d.low)} 종 <b>${_pxFmt(d.close)}</b> ${_cmpHtml(i)}</span>` +
     `<span>거래량 <b>${_fmtVolN(d.volume, isKr)}</b></span>` +
     `<span>거래대금 <b>${_fmtAmt(_barAmt(d), isKr)}</b><small>추정</small></span>` +
     (ratio != null ? `<span class="${ratio >= 2 ? 'cvl-hot' : ''}">${unit} 평균의 <b>${ratio.toFixed(1)}배</b></span>` : '');
@@ -907,6 +917,47 @@ function _drawLineEndLabels(ts, y) {
   ctx.restore();
 }
 
+// 12-19 사용자 「차트를 크게 봤을 때 기준가 대비 최고가·최저가 퍼센트」: 화면에 보이는 봉 중 최고가·최저가에
+// 「최고 44,000 (+37.3%)」·「최저 15,810 (−50.7%)」 — % = 현재가(마지막 봉 종가) 대비. 봉 위·아래에 짧은 선과 함께
+function _drawHiLoLabels(ts, y) {
+  const n = _lastOhlcv.length, r = ts.getVisibleLogicalRange();
+  if (!r || n < 2) return;
+  const a = Math.max(0, Math.ceil(r.from)), b = Math.min(n - 1, Math.floor(r.to));
+  if (b - a < 2) return;
+  let hi = a, lo = a;
+  for (let i = a; i <= b; i++) {
+    if (_lastOhlcv[i].high > _lastOhlcv[hi].high) hi = i;
+    if (_lastOhlcv[i].low < _lastOhlcv[lo].low) lo = i;
+  }
+  const W = _indCanvas.width / (window.devicePixelRatio || 1);
+  const ctx = _indCtx;
+  ctx.save();
+  ctx.font = `600 ${_isPhone() ? 11 : 12}px -apple-system, "Segoe UI", "Noto Sans KR", sans-serif`;
+  const one = (i, isHi) => {
+    const v = isHi ? _lastOhlcv[i].high : _lastOhlcv[i].low;
+    const x = ts.logicalToCoordinate(i), py = y(v);
+    if (x == null || py == null) return;
+    const c = _vsNow(v);
+    const txt = `${isHi ? '최고' : '최저'} ${_pxFmt(v)}${c == null ? '' : ` (${c > 0 ? '+' : ''}${c.toFixed(1)}%)`}`;
+    const tw = ctx.measureText(txt).width;
+    let ty = isHi ? py - 10 : py + 18;
+    let tx = x - tw / 2;
+    if (isHi && ty < 44) {   // 맨 위에 붙은 최고가: 왼쪽 위 정보 줄에 가리지 않게 봉 옆(오른쪽, 자리 없으면 왼쪽)으로
+      ty = Math.max(py + 4, 44);
+      tx = x + 8 + tw > W - 70 ? x - 8 - tw : x + 8;
+    }
+    tx = Math.max(4, Math.min(tx, W - 70 - tw));   // 오른쪽 가격 눈금(약 60px)과 겹치지 않게
+    ctx.strokeStyle = _CH.fg; ctx.globalAlpha = 0.55; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, py + (isHi ? -2 : 2)); ctx.lineTo(x, isHi ? py - 7 : py + 7); ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = _CH.bg; ctx.globalAlpha = 0.8; ctx.fillRect(tx - 3, ty - 11, tw + 6, 14); ctx.globalAlpha = 1;
+    ctx.fillStyle = isHi ? C_UP : C_DN;
+    ctx.fillText(txt, tx, ty);
+  };
+  one(hi, true); one(lo, false);
+  ctx.restore();
+}
+
 function _redrawIndOverlay() {
   if (!_indCtx || !_indCanvas) return;
   const dpr = window.devicePixelRatio || 1;
@@ -932,6 +983,7 @@ function _redrawIndOverlay() {
   }
 
   _drawLineEndLabels(ts, y);
+  _drawHiLoLabels(ts, y);
 
   // 매물대: 화면에 보이는 봉의 가격 범위를 24칸으로 나눠 거래량 합 → 오른쪽에서 왼쪽으로 가로 막대
   if (_activeInds.has('vprof')) {

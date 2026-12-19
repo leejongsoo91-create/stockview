@@ -5462,4 +5462,5 @@ tr.earn-date-flash td {
 .chart-px-legend[hidden] { display: none; }
 .chart-vol-legend .cvl-px b.flat, .chart-px-legend b.flat { color: var(--muted); }
 .chart-px-legend .cpl-date { opacity: .7; font-size: 11px; }
+.chart-px-legend .cpl-lab, .chart-vol-legend .cpl-lab { opacity: .7; font-size: 10.5px; margin-right: 2px; }
 @media (max-width: 600px) { .chart-vol-legend .cvl-px { display: none; } }
