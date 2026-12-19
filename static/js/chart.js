@@ -103,7 +103,8 @@ const _LW_LOC = { localization: { timeFormatter: _lwTimeFmt } };
 // 차트 왼쪽 위 작은 글자: 마우스가 가리킨 봉(없으면 마지막 봉)의 거래량·거래대금·평소 대비 배수
 let _volLegendEl = null;
 // 12-19 사용자 「선을 갖다 대면 등락 퍼센트가 보이면」: 가리킨 봉의 가격·전 봉 대비 등락
-let _pxLegendEl = null;   // 휴대폰 전용 — 차트 왼쪽 위 한 줄(정보 줄은 휴대폰에서 차트 아래 카드로 옮겨져 있어서)
+let _pxLegendEl = null;
+let _pinnedBar  = null;   // 12-19 사용자 「차트 찍을 때 바로 보이게」: 휴대폰에서 톡 친 봉(십자선 고정) — 같은 봉 다시 톡·두 번 톡톡·새 자료면 풀림   // 휴대폰 전용 — 차트 왼쪽 위 한 줄(정보 줄은 휴대폰에서 차트 아래 카드로 옮겨져 있어서)
 function _barChg(i) {
   const d = _lastOhlcv[i], p = i > 0 ? _lastOhlcv[i - 1] : null;
   if (!d || !p || !p.close) return null;
@@ -133,6 +134,7 @@ function _updatePxLegend(i) {
   el.innerHTML = `<span class="cpl-date">${_barTimeLabel(d.time)}</span><b>${_pxFmt(d.close)}</b>${_cmpHtml(i)}`;
 }
 function _updateVolLegend(i) {
+  if (i == null && _pinnedBar != null && _pinnedBar < _lastOhlcv.length) i = _pinnedBar;
   _updatePxLegend(i);
   const el = _volLegendEl;
   if (!el) return;
@@ -683,10 +685,22 @@ function _bindChartZoomEvents() {
     const hit = _hitTestDrawings(endX, endY);
     _selectedDrawId = hit ? hit.id : null;
     _redrawDrawings();
-    _lwChart.clearCrosshairPosition();     // 짧은 탭으로는 십자선을 남기지 않음
+    // 12-19: 짧은 탭 = 그 봉에 십자선 고정 + 가격·현재가 대비 % 표시(예전엔 지움). 그림을 눌렀거나 같은 봉을 다시 누르면 풀림
+    const idx = Math.round(_lwChart.timeScale().coordinateToLogical(endX) ?? -1);
+    if (!hit && idx >= 0 && idx < _lastOhlcv.length && idx !== _pinnedBar) {
+      _pinnedBar = idx;
+      const d = _lastOhlcv[idx];
+      // 손을 뗄 때 라이브러리가 십자선을 지우므로(trackingMode OnTouchEnd) 한 박자 뒤에 놓는다
+      setTimeout(() => { if (_pinnedBar === idx) { try { _lwChart.setCrosshairPosition(d.close, d.time, _candleSeries); } catch {} _updateVolLegend(idx); } }, 60);
+    } else {
+      _pinnedBar = null;
+      _lwChart.clearCrosshairPosition();
+    }
+    _updateVolLegend(_pinnedBar);
     const now = Date.now();
     const near = _lastTapX != null && Math.hypot(endX - _lastTapX, endY - _lastTapY) < 25;
     if (near && (now - _lastTapTime) < 350) {   // 두 번 톡톡 = 전체보기
+      _pinnedBar = null; _lwChart.clearCrosshairPosition(); _updateVolLegend(null);
       _fitChart(true);
       _prevVisibleRange = null;
       _syncFocusBtn();
@@ -1862,6 +1876,7 @@ async function loadChart(ticker) {
     _setDummyBanner(_chartIsDummy, ticker);
     const warmKey = _warmKeyFor(ticker);
     if (warmKey !== _warmKey) { _warmOhlcv = []; _warmKey = ''; }   // 다른 종목·기간의 앞쪽 봉이 섞이지 않게
+    _pinnedBar = null;   // 종목·봉 단위를 새로 불러오면 톡 고정 풀기(자동 갱신은 유지)
     _lastOhlcv = ohlcv;
     _renderCandles(ohlcv);
     _loadWarmup(ticker, warmKey, stale);   // 긴 이평선용 앞쪽 봉 — 받으면 지표만 다시 그림(기다리지 않음)
