@@ -5444,3 +5444,11 @@ tr.earn-date-flash td {
 @media (max-width: 760px) {
   .dr-wk-secb .dr-wk-st:nth-child(n+3) { display: none; }   /* 휴대폰은 대표 종목 2개 */
 }
+
+/* 12-19 휴대폰 차트 간단 보기 버튼(보고서6) — 600px 이하에서만 */
+.chart-simple-btn { display: none; }
+@media (max-width: 600px) {
+  .chart-simple-btn { display: inline-flex; align-items: center; flex: none; white-space: nowrap; height: 30px; padding: 0 8px; border-radius: 6px;
+    border: 1px solid var(--border); background: var(--bg-card); color: var(--text); font-size: 12px; font-weight: 700; }
+  .chart-simple-btn[aria-pressed="true"] { background: var(--accent, #2f81f7); border-color: var(--accent, #2f81f7); color: #fff; }
+}

@@ -196,13 +196,25 @@ function _loadActiveInds() {
   return new Set(_IND_DEFS.filter(d => d.defaultOn !== false).map(d => d.id));   // 처음: 기본 켜짐 지표만
 }
 function _saveActiveInds() {
+  if (_simpleView) return;   // 간단 보기 중엔 저장하지 않음(전체 설정 보존)
   try {
     localStorage.setItem(_CHI_KEY, JSON.stringify({ on: [..._activeInds], known: _IND_DEFS.map(d => d.id) }));
   } catch {}
 }
 
+// 12-19 휴대폰 간단 보기(보고서6): 폭 600 이하에서 캔들 + 20·60일선 + 거래량 평균 + 신호만.
+// localStorage 'CHM' = { simple: true|false } (이 기기 전용, 처음엔 켜짐). 간단 보기 중엔 CHI를 저장하지 않아
+// 「전체」로 돌아가면 원래 켜 둔 지표가 그대로 돌아온다. ⚙에서 지표를 직접 바꾸면 전체 설정으로 돌아간 뒤 그것만 바뀐다.
+const _CHM_KEY = 'CHM';
+const _SIMPLE_INDS = ['ma20', 'ma60', 'volma'];
+let _simpleView = (() => {
+  if (window.innerWidth > 600) return false;
+  try { const v = JSON.parse(localStorage.getItem(_CHM_KEY) || 'null'); return v ? !!v.simple : true; } catch { return true; }
+})();
+function _saveSimpleView() { try { localStorage.setItem(_CHM_KEY, JSON.stringify({ simple: _simpleView })); } catch {} }
+
 // ── 기술 지표 상태 ────────────────────────────────────────────────────────────
-const _activeInds = _loadActiveInds();
+const _activeInds = _simpleView ? new Set(_SIMPLE_INDS) : _loadActiveInds();
 const _indSeries  = { bbFill: null, bbMask: null, bbU: null, bbM: null, bbL: null, volma: null, blue: null,
                       ichiT: null, ichiK: null, ichiA: null, ichiB: null, ichiC: null, ggr: null, vwap: null, obv: null };
 _IND_MA.forEach(d => { _indSeries[d.id] = null; });
@@ -343,6 +355,12 @@ function stopChartTimers() {
 // ── 차트 종류(캔들·라인·바) · 세로 범위 · 화면 맞춤 ──────────────────────────────
 // 메인 시리즈는 항상 _candleSeries 변수 하나 — 신호 화살표·수평선·좌표 변환이 모두 이걸 쓰므로
 // 종류를 바꿀 땐 시리즈를 새로 만들고 데이터·화살표·수평선을 다시 붙인다.
+// 12-19: 가격 1,000 이상(국내·고가주)이면 가격 축·가격표 정수 — 작은 칸(_mcDraw)과 같은 규칙. 휴대폰에서 「35000.00」이 복잡했음
+function _applyMainPriceFormat(o) {
+  if (!_candleSeries || !o.length) return;
+  const big = o[o.length - 1].close >= 1000;
+  _candleSeries.applyOptions({ priceFormat: big ? { type: 'price', precision: 0, minMove: 1 } : { type: 'price', precision: 2, minMove: 0.01 } });
+}
 function _createMainSeries() {
   if (_chartType === 'line') {
     return _lwChart.addLineSeries({ color: '#58a6ff', lineWidth: 2, crosshairMarkerVisible: true });
@@ -381,7 +399,7 @@ function _setChartType(type) {
   _sigLineRefs = []; _sigLineSeries = null;   // 신호 가격선은 옛 시리즈와 같이 사라짐 → _applyIndicators가 새로 붙임
   _lwChart.removeSeries(_candleSeries);
   _candleSeries = _createMainSeries();
-  if (_lastOhlcv.length) _candleSeries.setData(_lastOhlcv.map(_mainPoint));
+  if (_lastOhlcv.length) { _applyMainPriceFormat(_lastOhlcv); _candleSeries.setData(_lastOhlcv.map(_mainPoint)); }
   _drawings.forEach(d => { if (d.type === 'hline') d._priceLineRef = _candleSeries.createPriceLine(_hlineOpts(d)); });
   if (_compareMode) _candleSeries.applyOptions({ visible: false });
   else _applyIndicators();   // 신호 화살표 다시 붙임
@@ -411,7 +429,8 @@ function _fitChart(all) {
   const n = _lastOhlcv.length;
   if (!n) { _lwChart.timeScale().fitContent(); return; }
   // 12-10: 처음엔 최근 120봉만 — 1년 치를 다 넣으면 캔들이 2~3px로 작아짐(사용자 「캔들 잘 보이게」)
-  _lwChart.timeScale().setVisibleLogicalRange({ from: all ? 0 : Math.max(0, n - _FIT_BARS), to: n - 1 + _RIGHT_PAD_BARS });
+  const fit = _isPhone() ? 60 : _FIT_BARS;   // 12-19 휴대폰은 60봉(캔들이 굵게 보이게)
+  _lwChart.timeScale().setVisibleLogicalRange({ from: all ? 0 : Math.max(0, n - fit), to: n - 1 + _RIGHT_PAD_BARS });
 }
 
 function _createLWChart() {
@@ -1848,6 +1867,7 @@ function _setDummyBanner(show, ticker) {
 }
 
 function _renderCandles(ohlcv, { fit = true } = {}) {
+  _applyMainPriceFormat(ohlcv);
   _candleSeries.setData(ohlcv.map(_mainPoint));
   _volSeries.setData(ohlcv.map(_volPoint));   // 거래량 또는 거래대금(보기 설정 '아래 막대')
   // 지표(파란점선의 미래 25칸 포함)를 먼저 붙인 뒤 화면을 맞춰야 맞춘 범위가 밀리지 않는다
@@ -3167,6 +3187,33 @@ function _bindSidebarTabs() {
 
 // 휴대폰(폭 600 이하): 보조 창을 낮추고 가격 차트는 화면 높이의 45% 이상 (12-03 — 점수 상자·버튼에 가려 캔들이 안 보였음)
 function _isPhone() { return window.innerWidth <= 600; }
+
+function _setSimpleView(on) {
+  _simpleView = on;
+  _saveSimpleView();
+  const next = on ? new Set(_SIMPLE_INDS) : _loadActiveInds();
+  _activeInds.clear(); next.forEach(id => _activeInds.add(id));
+  _syncSimpleBtn();
+  _syncIndicatorUI(); if (!_compareMode) _applyIndicators(); _mcApplyAll();
+}
+function _syncSimpleBtn() {
+  const b = document.getElementById('chart-simple-btn');
+  if (!b) return;
+  b.textContent = _simpleView ? '간단' : '전체';
+  b.setAttribute('aria-pressed', _simpleView);
+  b.title = _simpleView ? '지금: 간단 보기(캔들·20·60일선·신호) — 누르면 전체 지표' : '지금: 전체 지표 — 누르면 간단 보기';
+}
+function _initSimpleBtn() {
+  const after = document.getElementById('chart-tools-toggle');   // 늘 보이는 윗줄(⚙ 설정 펴기 버튼 앞) — 설정 줄은 휴대폰에서 접혀 있음
+  if (!after || document.getElementById('chart-simple-btn')) return;
+  const b = document.createElement('button');
+  b.type = 'button'; b.id = 'chart-simple-btn'; b.className = 'chart-simple-btn';
+  b.addEventListener('click', () => _setSimpleView(!_simpleView));
+  after.insertAdjacentElement('beforebegin', b);
+  _syncSimpleBtn();
+}
+document.addEventListener('DOMContentLoaded', _initSimpleBtn);
+if (document.readyState !== 'loading') setTimeout(_initSimpleBtn, 0);
 function _panelH() { return _isPhone() ? 80 : 95; }
 // 화면 아래를 덮는 막대(휴대폰 탭 막대·모의투자 매수/매도 막대) 높이
 function _bottomCover() {
@@ -3331,6 +3378,7 @@ const _indDot = d => {
 };
 
 function _setIndicator(id, on) {
+  if (_simpleView) _setSimpleView(false);   // 전체 설정을 먼저 되살리고 그 위에 바꾼 것만 적용(저장된 설정 보존)
   if (on) _activeInds.add(id); else _activeInds.delete(id);
   _saveActiveInds();
   _syncIndicatorUI();
@@ -3416,6 +3464,7 @@ function _bindIndicatorSettings() {
     if (act === 'close') close();
     if (act === 'all-on' || act === 'all-off') {
       if (_compareMode) return;
+      if (_simpleView) _setSimpleView(false);   // 전체 설정을 먼저 되살리고 그 위에 바꾼 것만 적용(저장된 설정 보존)
       _IND_DEFS.forEach(d => act === 'all-on' ? _activeInds.add(d.id) : _activeInds.delete(d.id));
       _saveActiveInds(); _syncIndicatorUI(); _applyIndicators(); _mcApplyAll();
     }
