@@ -118,7 +118,7 @@ function _vsNow(v) {
 function _cmpHtml(i) {
   const last = i === _lastOhlcv.length - 1;
   const c = last ? _barChg(i) : _vsNow(_lastOhlcv[i]?.close);
-  return c == null ? '' : `<small class="cpl-lab">${last ? '전일' : '현재가 대비'}</small>${_pxChgHtml(c)}`;
+  return c == null ? '' : `<small class="cpl-lab">${last ? (_currentInterval === '1d' ? '전일' : '전 봉') : '현재가 대비'}</small>${_pxChgHtml(c)}`;   // QA66 H2: 분봉·월봉은 「전 봉」
 }
 function _pxFmt(v) { return v == null ? '-' : fmtPrice(v, _currentTicker || ''); }
 function _pxChgHtml(c) { return c == null ? '' : `<b class="${Math.abs(c) < 0.005 ? 'flat' : colorCls(c)}">${c > 0 ? '+' : ''}${c.toFixed(2)}%</b>`; }
@@ -931,6 +931,14 @@ function _drawHiLoLabels(ts, y) {
   }
   const W = _indCanvas.width / (window.devicePixelRatio || 1);
   const ctx = _indCtx;
+  // QA66 H1: 차트 위에 떠 있는 줄(신호 상자·정보 줄·휴대폰 한 줄)의 실제 아래끝 밑으로 — PC는 약 80px, 휴대폰은 약 28px
+  const host = document.getElementById('lw-chart'), hostTop = host.getBoundingClientRect().top;
+  let topY = 30;
+  for (const el of [document.getElementById('chart-sig-badge'), _volLegendEl, _pxLegendEl]) {
+    if (!el || el.hidden || el.parentElement !== host) continue;
+    const rr = el.getBoundingClientRect();
+    if (rr.height) topY = Math.max(topY, rr.bottom - hostTop + 16);
+  }
   ctx.save();
   ctx.font = `600 ${_isPhone() ? 11 : 12}px -apple-system, "Segoe UI", "Noto Sans KR", sans-serif`;
   const one = (i, isHi) => {
@@ -942,8 +950,8 @@ function _drawHiLoLabels(ts, y) {
     const tw = ctx.measureText(txt).width;
     let ty = isHi ? py - 10 : py + 18;
     let tx = x - tw / 2;
-    if (isHi && ty < 44) {   // 맨 위에 붙은 최고가: 왼쪽 위 정보 줄에 가리지 않게 봉 옆(오른쪽, 자리 없으면 왼쪽)으로
-      ty = Math.max(py + 4, 44);
+    if (isHi && ty < topY) {   // 맨 위에 붙은 최고가: 왼쪽 위 정보 줄에 가리지 않게 봉 옆(오른쪽, 자리 없으면 왼쪽)으로
+      ty = Math.max(py + 4, topY);
       tx = x + 8 + tw > W - 70 ? x - 8 - tw : x + 8;
     }
     tx = Math.max(4, Math.min(tx, W - 70 - tw));   // 오른쪽 가격 눈금(약 60px)과 겹치지 않게
