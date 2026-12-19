@@ -417,7 +417,7 @@ function _fitChart(all) {
 function _createLWChart() {
   const container = document.getElementById('lw-chart');
   const W = container.clientWidth || 900;
-  const H = Math.max(window.innerHeight - (container.getBoundingClientRect().top || 280) - 24, 300);
+  const H = Math.min(Math.max(window.innerHeight - _pageTop(container) - 24, 300), Math.round(window.innerHeight * 0.92));
 
   _lwChart = LightweightCharts.createChart(container, {
     width:  W,
@@ -3211,26 +3211,33 @@ function _bindPhoneChartLayout() {
 }
 
 // 서브 패널 수에 따라 메인 차트 높이 동적 조절 (뷰포트 기반)
+// 12-19: 요소의 「페이지 기준」 위쪽 위치. getBoundingClientRect().top(화면 기준)은 스크롤하면 줄거나 음수가 돼서,
+// 스크롤한 채로 다시 계산하면 차트 높이가 스크롤한 만큼 커졌다(휴대폰 8,336px → 16,664px, 사용자 「한눈에 안 들어와」).
+function _pageTop(el) {
+  const r = el.getBoundingClientRect();
+  return (r.top || r.height) ? r.top + window.scrollY : 280;
+}
 function _resizeChartPanels() {
   const PANEL_H   = _panelH();
   const PANEL_GAP = 2;
   const el      = document.getElementById('lw-chart');
   if (_chartGridN > 1) { _resizeChartGrid(); return; }
   const count   = (_activeInds.has('rsi') ? 1 : 0) + (_activeInds.has('macd') ? 1 : 0) + (_activeInds.has('sto') ? 1 : 0);
-  const topY    = el.getBoundingClientRect().top || 280;
+  const topY    = _pageTop(el);
   const TOTAL_H = Math.max(window.innerHeight - topY - 24 - _bottomCover(), 300);
   const kf      = document.getElementById('kr-flow');                     // 📊 수급 창이 보이면 그만큼 메인 차트를 줄여 한 화면에 (11-28)
   const kfH     = kf && !kf.hidden ? kf.offsetHeight + PANEL_GAP : 0;
   const mainH   = Math.max(TOTAL_H - count * (PANEL_H + PANEL_GAP) - kfH, _isPhone() ? Math.round(window.innerHeight * 0.45) : Math.max(340, Math.round(window.innerHeight * 0.42)));   // 12-10 PC 최소 200→340(캔들 잘 보이게)
   const w       = el.clientWidth || 900;
-  if (_lwChart) _lwChart.resize(w, mainH);
+  const capH    = Math.round(window.innerHeight * (_isPhone() ? 0.7 : 0.92));   // 어떤 경우에도 화면보다 크지 않게
+  if (_lwChart) _lwChart.resize(w, Math.min(mainH, capH));
 }
 
 // 2·4칸: 화면 높이를 줄 수로 나눠 칸마다 같은 높이 (RSI·MACD·STO 보조 창은 1칸일 때만 — CSS로 숨김)
 function _resizeChartGrid() {
   const grid = document.getElementById('chart-grid');
   const rows = _chartGridN === 4 ? 2 : 1;
-  const topY = grid.getBoundingClientRect().top || 280;
+  const topY = _pageTop(grid);
   const kf   = document.getElementById('kr-flow');
   const kfH  = kf && !kf.hidden ? kf.offsetHeight + 2 : 0;
   const total = Math.max(window.innerHeight - topY - 24 - kfH, rows * 260);
