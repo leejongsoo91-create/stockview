@@ -5464,3 +5464,9 @@ tr.earn-date-flash td {
 .chart-px-legend .cpl-date { opacity: .7; font-size: 11px; }
 .chart-px-legend .cpl-lab, .chart-vol-legend .cpl-lab { opacity: .7; font-size: 10.5px; margin-right: 2px; }
 @media (max-width: 600px) { .chart-vol-legend .cvl-px { display: none; } }
+
+/* 12-19 십자선 높이 가격의 현재가 대비 % — 가로줄 바로 옆, 가격 눈금 왼쪽 */
+.chart-xh-pct { position: absolute; z-index: 6; pointer-events: none; padding: 1px 6px; border-radius: 4px;
+  font-size: 12px; font-weight: 800; line-height: 18px; color: #fff; white-space: nowrap; }
+.chart-xh-pct[hidden] { display: none; }
+.chart-xh-pct.up { background: var(--up); } .chart-xh-pct.down { background: var(--down); } .chart-xh-pct.flat { background: var(--muted); }

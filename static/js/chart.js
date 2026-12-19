@@ -105,7 +105,25 @@ let _volLegendEl = null;
 // 12-19 사용자 「선을 갖다 대면 등락 퍼센트가 보이면」: 가리킨 봉의 가격·전 봉 대비 등락
 let _pxLegendEl = null;
 let _pinnedBar  = null;
-let _pinnedTime = null;   // QA67 P2: 봉 번호 대신 시간으로 기억(앞 봉이 빠진 자료로 갱신돼도 같은 봉)   // 12-19 사용자 「차트 찍을 때 바로 보이게」: 휴대폰에서 톡 친 봉(십자선 고정) — 같은 봉 다시 톡·두 번 톡톡·새 자료면 풀림   // 휴대폰 전용 — 차트 왼쪽 위 한 줄(정보 줄은 휴대폰에서 차트 아래 카드로 옮겨져 있어서)
+let _pinnedTime = null;
+let _xhPctEl    = null;
+function _updateXhPct(y) {
+  const el = _xhPctEl;
+  if (!el) return;
+  if (y == null && _pinnedTime != null) {   // 톡 고정 중이면 그 봉 종가 높이
+    const d = _lastOhlcv.find(b => b.time === _pinnedTime);
+    if (d) y = _candleSeries.priceToCoordinate(d.close);
+  }
+  if (y == null || _compareMode || !_candleSeries) { el.hidden = true; return; }
+  const price = _candleSeries.coordinateToPrice(y), c = _vsNow(price);
+  if (price == null || c == null) { el.hidden = true; return; }
+  let psW = 56; try { psW = _lwChart.priceScale('right').width() || psW; } catch {}
+  el.hidden = false;
+  el.className = 'chart-xh-pct ' + (Math.abs(c) < 0.005 ? 'flat' : c > 0 ? 'up' : 'down');
+  el.textContent = `${c > 0 ? '+' : ''}${c.toFixed(2)}%`;
+  el.style.right = (psW + 4) + 'px';
+  el.style.top = (y - 10) + 'px';
+}   // QA67 P2: 봉 번호 대신 시간으로 기억(앞 봉이 빠진 자료로 갱신돼도 같은 봉)   // 12-19 사용자 「차트 찍을 때 바로 보이게」: 휴대폰에서 톡 친 봉(십자선 고정) — 같은 봉 다시 톡·두 번 톡톡·새 자료면 풀림   // 휴대폰 전용 — 차트 왼쪽 위 한 줄(정보 줄은 휴대폰에서 차트 아래 카드로 옮겨져 있어서)
 function _barChg(i) {
   const d = _lastOhlcv[i], p = i > 0 ? _lastOhlcv[i - 1] : null;
   if (!d || !p || !p.close) return null;
@@ -612,6 +630,12 @@ function _createLWChart() {
   _volLegendEl.className = 'chart-vol-legend';
   _volLegendEl.hidden = true;
   container.appendChild(_volLegendEl);
+  // 12-19 사용자 「차트를 댔을 때 퍼센트」: 십자선 가로줄 높이의 가격이 현재가 대비 몇 %인지, 그 줄 바로 옆(가격 눈금 왼쪽)에
+  _xhPctEl = document.createElement('div');
+  _xhPctEl.className = 'chart-xh-pct';
+  _xhPctEl.hidden = true;
+  container.appendChild(_xhPctEl);
+  _lwChart.subscribeCrosshairMove(param => _updateXhPct(param.point ? param.point.y : null));
   _pxLegendEl = document.createElement('div');
   _pxLegendEl.className = 'chart-px-legend';
   _pxLegendEl.hidden = true;
@@ -696,7 +720,7 @@ function _bindChartZoomEvents() {
       const d = _lastOhlcv[idx];
       _pinnedTime = d.time;
       // 손을 뗄 때 라이브러리가 십자선을 지우므로(trackingMode OnTouchEnd) 한 박자 뒤에 놓는다
-      setTimeout(() => { if (_pinnedTime === d.time) { try { _lwChart.setCrosshairPosition(d.close, d.time, _candleSeries); } catch {} _updateVolLegend(idx); } }, 60);
+      setTimeout(() => { if (_pinnedTime === d.time) { try { _lwChart.setCrosshairPosition(d.close, d.time, _candleSeries); } catch {} _updateVolLegend(idx); _updateXhPct(null); } }, 60);
     } else {
       _pinnedBar = null; _pinnedTime = null;
       _lwChart.clearCrosshairPosition();
