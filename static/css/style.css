@@ -5421,3 +5421,6 @@ tr.earn-date-flash td {
   .mk-row .hm-card-nums { grid-column: 1 / -1; grid-row: 3; justify-content: space-between; }
   .mk-note { grid-column: 1 / -1; }
 }
+.mk-row .mk-breadth, .mk-breadth { margin-top: 4px; }
+.mk-breadth .mk-note { grid-column: 2; }
+@media (max-width: 760px) { .mk-breadth .mk-note { grid-column: 2; } }

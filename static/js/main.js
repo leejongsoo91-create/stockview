@@ -1150,8 +1150,9 @@ function _renderBreadth() {
   const ixHtml = name => {
     const i = idx[name];
     if (!i || i.value == null) return '<span class="ix"></span>';
-    const p = i.change_pct || 0;
-    return `<span class="ix">${(+i.value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+    const p = i.change_pct || 0, c = i.change || 0;
+    const f2 = v => (+v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return `<span class="ix">${f2(i.value)}<small class="${colorCls(c)}">${c > 0 ? '+' : ''}${f2(c)}</small>`   // 12-19 등락폭(포인트)
       + `<small class="${colorCls(p)}">${fmtPct(p)}</small></span>`;
   };
   const bar = c => {
@@ -1163,8 +1164,9 @@ function _renderBreadth() {
   const rows = mkt === 'kr'
     ? (d.kospi ? row('코스피', 'KOSPI', d.kospi, line('코스피', d.kospi)) + row('코스닥', 'KOSDAQ', d.kosdaq, line('코스닥', d.kosdaq))
                : row('국내', 'KOSPI', d, line('국내', d)))
-    : row('S&amp;P 500', 'S&P 500', d, line('미국', d))
-      + `<div class="mk-row"><span class="nm">나스닥</span>${ixHtml('NASDAQ')}<span class="mk-note">막대·숫자 = 미국 보통주 ${n(d.n)}종목 전체</span></div>`;
+    // 12-19 사용자: 미국은 S&P 500·나스닥 지수(등락폭·등락률)를 위에, 상승·하락 막대는 아래로
+    : row('S&amp;P 500', 'S&P 500', null, '') + row('나스닥', 'NASDAQ', null, '')
+      + `<div class="mk-row mk-breadth" title="${line('미국', d)}"><span class="nm">상승·하락</span><span class="mk-note">보통주 ${n(d.n)}종목 (우선주·펀드 제외)</span>${bar(d)}${nums(d)}</div>`;
   const seg = ['kr', 'us'].map(m => `<button type="button" data-m="${m}" class="${m === mkt ? 'on' : ''}"${_breadthData[m] ? '' : ' disabled'}>${m === 'kr' ? '국내' : '미국'}</button>`).join('');
   el.innerHTML = `<div class="hm-card mk-wide" title="${tip}">`
     + `<div class="hm-card-top"><span class="msb-label">${mkt === 'kr' ? '🇰🇷 국내 시장' : '🇺🇸 미국 시장'}</span>${state}`
