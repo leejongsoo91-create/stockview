@@ -5452,3 +5452,14 @@ tr.earn-date-flash td {
     border: 1px solid var(--border); background: var(--bg-card); color: var(--text); font-size: 12px; font-weight: 700; }
   .chart-simple-btn[aria-pressed="true"] { background: var(--accent, #2f81f7); border-color: var(--accent, #2f81f7); color: #fff; }
 }
+
+/* 12-19 가리킨 봉의 가격·등락 — PC는 정보 줄 안(.cvl-px), 휴대폰은 차트 왼쪽 위 한 줄(.chart-px-legend) */
+.chart-vol-legend .cvl-px b.up, .chart-px-legend b.up { color: var(--up); }
+.chart-vol-legend .cvl-px b.down, .chart-px-legend b.down { color: var(--down); }
+.chart-px-legend { position: absolute; top: 6px; left: 6px; z-index: 5; pointer-events: none; display: flex; gap: 6px; align-items: baseline;
+  padding: 2px 8px; border-radius: 6px; font-size: 12px; white-space: nowrap;
+  background: color-mix(in srgb, var(--chart-canvas) 85%, transparent); color: var(--chart-canvas-text); }
+.chart-px-legend[hidden] { display: none; }
+.chart-vol-legend .cvl-px b.flat, .chart-px-legend b.flat { color: var(--muted); }
+.chart-px-legend .cpl-date { opacity: .7; font-size: 11px; }
+@media (max-width: 600px) { .chart-vol-legend .cvl-px { display: none; } }

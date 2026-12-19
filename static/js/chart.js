@@ -82,9 +82,35 @@ function _barTimeLabel(t) {
   return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+// 라이브러리 시간 값(문자열·{year,month,day}·초)을 _barTimeLabel 형식으로
+function _lwTimeFmt(t) {
+  if (t && typeof t === 'object') return `${String(t.year).slice(2)}.${String(t.month).padStart(2, '0')}.${String(t.day).padStart(2, '0')}`;
+  return _barTimeLabel(t);
+}
+
 // 차트 왼쪽 위 작은 글자: 마우스가 가리킨 봉(없으면 마지막 봉)의 거래량·거래대금·평소 대비 배수
 let _volLegendEl = null;
+// 12-19 사용자 「선을 갖다 대면 등락 퍼센트가 보이면」: 가리킨 봉의 가격·전 봉 대비 등락
+let _pxLegendEl = null;   // 휴대폰 전용 — 차트 왼쪽 위 한 줄(정보 줄은 휴대폰에서 차트 아래 카드로 옮겨져 있어서)
+function _barChg(i) {
+  const d = _lastOhlcv[i], p = i > 0 ? _lastOhlcv[i - 1] : null;
+  if (!d || !p || !p.close) return null;
+  return (d.close - p.close) / p.close * 100;
+}
+function _pxFmt(v) { return v == null ? '-' : fmtPrice(v, _currentTicker || ''); }
+function _pxChgHtml(c) { return c == null ? '' : `<b class="${Math.abs(c) < 0.005 ? 'flat' : colorCls(c)}">${c > 0 ? '+' : ''}${c.toFixed(2)}%</b>`; }
+function _updatePxLegend(i) {
+  const el = _pxLegendEl;
+  if (!el) return;
+  const n = _lastOhlcv.length;
+  if (i == null || i < 0 || i >= n) i = n - 1;
+  const d = _lastOhlcv[i];
+  if (_compareMode || !d || !_isPhone()) { el.hidden = true; return; }
+  el.hidden = false;
+  el.innerHTML = `<span class="cpl-date">${_barTimeLabel(d.time)}</span><b>${_pxFmt(d.close)}</b>${_pxChgHtml(_barChg(i))}`;
+}
 function _updateVolLegend(i) {
+  _updatePxLegend(i);
   const el = _volLegendEl;
   if (!el) return;
   const n = _lastOhlcv.length;
@@ -92,12 +118,14 @@ function _updateVolLegend(i) {
   const d = _lastOhlcv[i];
   if (_compareMode || !d || !d.volume) { el.hidden = true; return; }
   const isKr = _isKrStock(_currentTicker || '');
+  const chg = _barChg(i);
   const avg = _avgBefore(_lastOhlcv, i, 20, b => b.volume || 0);
   const ratio = avg ? d.volume / avg : null;
   const unit = _currentInterval === '1d' ? '20일' : '20봉';
   el.hidden = false;
   el.innerHTML =
     `<span class="cvl-date">${_barTimeLabel(d.time)}</span>` +
+    `<span class="cvl-px">시 ${_pxFmt(d.open)} 고 ${_pxFmt(d.high)} 저 ${_pxFmt(d.low)} 종 <b>${_pxFmt(d.close)}</b> ${_pxChgHtml(chg)}</span>` +
     `<span>거래량 <b>${_fmtVolN(d.volume, isKr)}</b></span>` +
     `<span>거래대금 <b>${_fmtAmt(_barAmt(d), isKr)}</b><small>추정</small></span>` +
     (ratio != null ? `<span class="${ratio >= 2 ? 'cvl-hot' : ''}">${unit} 평균의 <b>${ratio.toFixed(1)}배</b></span>` : '');
@@ -441,6 +469,7 @@ function _createLWChart() {
   _lwChart = LightweightCharts.createChart(container, {
     width:  W,
     height: H,
+    localization: { timeFormatter: _lwTimeFmt },   // 12-19 십자선 아래 날짜: 「02 12월 '26 00:00:00」 → 「26.12.02」·「12/2 14:30」
     layout: {
       background: { type: 'solid', color: _CH.bg },
       textColor:  _CH.fg,
@@ -554,6 +583,10 @@ function _createLWChart() {
   _volLegendEl.className = 'chart-vol-legend';
   _volLegendEl.hidden = true;
   container.appendChild(_volLegendEl);
+  _pxLegendEl = document.createElement('div');
+  _pxLegendEl.className = 'chart-px-legend';
+  _pxLegendEl.hidden = true;
+  container.appendChild(_pxLegendEl);
 
   // 신호 배지(왼쪽 위) + 화살표 이유 풍선 (11-28)
   const badge = document.createElement('div');
