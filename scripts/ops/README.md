@@ -97,12 +97,12 @@ systemctl daemon-reload && systemctl enable --now sv-backup-offsite.timer
 | `ssh sv-home auth-backup` | 로그인 설정·계정·기록 백업(`/root/sv-auth-backups`, 최근 10개) | — |
 | `ssh sv-home auth-status` | 계정 목록·최근 30일 로그인 성공/실패 | 비밀번호 해시 보기 |
 | `ssh sv-home auth-user < 요청.json` | 손님·가족 추가·빼기·그룹·비밀번호 다시·막기 | 관리자 계정 변경, admins 만들기 |
-| `ssh sv-home auth-config < 요청.json` | 메일 발송(Gmail)·로고·알림(한 번만) | 2단계 인증·잠금·OIDC 등 그 밖의 설정 |
+| `ssh sv-home auth-config < 요청.json` | 로고·알림(한 번만) | 메일 발송·비밀번호 잊음 켜기(콘솔 전용), 2단계 인증·잠금·OIDC 등 |
 
 Proxmox 웹 화면 → CT stockview → 콘솔(root):
-1. `C=<커밋 해시>` — 개발 CT에서 `git rev-parse origin/main`으로 확인해 알려 준 값
+1. `C=<커밋 해시>` — 개발 CT가 알려 준 값. **GitHub 웹 → 저장소 → Commits에서 같은 해시·제목(「sv-auth」)이 있는지 직접 확인**(QA70 S6 — 개발 CT 말만 믿지 않기). 해시로 받으므로 그 커밋의 내용이 그대로 온다
 2. `install -d -o root -g root -m 755 /usr/local/lib/sv-ops && curl -fsS -o /usr/local/lib/sv-ops/sv_auth.py https://raw.githubusercontent.com/leejongsoo91-create/stockview/$C/scripts/ops/sv_auth.py && chmod 644 /usr/local/lib/sv-ops/sv_auth.py && sha256sum /usr/local/lib/sv-ops/sv_auth.py`
-   → 나온 값이 개발 CT가 알려 준 지문과 **같아야** 한다. 다르면 여기서 멈춘다.
+   → 나온 값을 개발 CT가 알려 준 지문과 비교(참고용). 다르면 여기서 멈춘다.
 3. `cp -p /usr/local/bin/sv-gate /usr/local/bin/sv-gate.prev` 뒤 `sv-gate`의 허용 명령 확인 부분(data-check 줄 근처)에 네 줄:
    ```
    [ "$SSH_ORIGINAL_COMMAND" = "auth-backup" ] && exec python3 -I /usr/local/lib/sv-ops/sv_auth.py backup
@@ -111,5 +111,8 @@ Proxmox 웹 화면 → CT stockview → 콘솔(root):
    [ "$SSH_ORIGINAL_COMMAND" = "auth-config" ] && exec python3 -I /usr/local/lib/sv-ops/sv_auth.py config
    ```
 4. 시험(개발 CT): `ssh sv-home auth-status` → `{"ok": true, ...}`, `ssh sv-home "auth-status; id"`는 **거절**, `ssh sv-home status`는 그대로.
-되돌리기: `cp -p /usr/local/bin/sv-gate.prev /usr/local/bin/sv-gate` (프로그램 파일은 남아 있어도 불리지 않음).
-⚠️ 설치 뒤 노트북 `scripts/auth_setup.py config`를 다시 돌리면 메일 발송·로고 설정이 지워진다 — 설정은 sv-auth로만.
+5. **알림 먼저 켜기(설치 직후, 개발 CT가 바로)**: `auth-config {"op":"alert"}` — 알림은 처음 한 번만 쓸 수 있으니 설치 직후 사용자 관리자 방으로 먼저 박아 둔다(QA70 S7). 「알림이 켜졌습니다」 텔레그램이 와야 한다.
+6. **메일 발송(보내기 전용 Gmail을 만든 뒤, 콘솔에서 직접)**: `python3 /usr/local/lib/sv-ops/sv_auth.py smtp-console` → 주소 입력 → 앱 비밀번호 16자리 붙여넣기(화면에 안 보임). `{"ok": true ...}`가 나와야 한다. 앱 비밀번호는 개발 CT·대화창을 거치지 않는다(QA70 S1).
+되돌리기: `cp -p /usr/local/bin/sv-gate.prev /usr/local/bin/sv-gate` (프로그램 파일은 남아 있어도 불리지 않음). 로그인 설정은 `/root/sv-auth-backups/`의 묶음을 `tar xzf <묶음> -C /` 뒤 `systemctl restart authelia`.
+⚠️ 설치 뒤 노트북 `scripts/auth_setup.py config`를 다시 돌리면 메일 발송·로고 설정이, `users`를 다시 돌리면 sv-auth로 만든 계정이 지워진다 — 이후엔 sv-auth로만(QA70 S10).
+알려진 한계: 메일 발송을 켜기 전 손님·가족 첫 비밀번호는 개발 CT가 받아 전달한다(관리자 것은 불가). 보내기 전용 Gmail 계정 자체가 털리면 보낸편지함의 재설정 링크가 보이므로 그 계정에도 2단계 인증을 켠다.

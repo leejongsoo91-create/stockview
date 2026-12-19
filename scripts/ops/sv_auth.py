@@ -6,8 +6,13 @@
   auth-backup   /etc/authelia + /var/lib/authelia 백업(최근 10개)
   auth-status   계정 목록(아이디·이메일·이름·그룹·막힘) + 최근 30일 로그인 성공·실패 — 비밀번호 해시는 절대 출력 안 함
   auth-user     {"op": "add"|"remove"|"groups"|"reset"|"disable"|"enable", "user": 아이디, "email", "name", "groups": [...]}
-  auth-config   {"op": "smtp", "user": 보내는 Gmail, "password": 앱 비밀번호, "sender_name"} |
-                {"op": "logo", "png_b64": ...} | {"op": "alert", "token", "chat_id"}
+  auth-config   {"op": "logo", "png_b64": ...} | {"op": "alert", "token", "chat_id"}
+
+콘솔 전용(sv-gate에 연결하지 않음 — 집 서버 콘솔에서 root가 직접):
+  python3 /usr/local/lib/sv-ops/sv_auth.py smtp-console   보내기 전용 Gmail·앱 비밀번호를 입력받아 메일 발송 + 비밀번호 잊음 켜기
+  (QA70 S1: 앱 비밀번호는 그 Gmail 전체를 읽을 수 있어, 개발 CT를 거치면 개발 CT가 뚫렸을 때 보낸편지함의 재설정 링크로
+   관리자 계정까지 위험 → 앱 비밀번호와 비밀번호 잊음 켜기는 콘솔에서만)
+알려진 한계(QA70 S8): 메일 발송 전에는 auth-user의 return_password로 손님·가족 첫 비밀번호를 개발 CT가 받는다(관리자 것은 불가).
 
 지키는 것
 - 관리자(그룹 admins) 계정은 어떤 명령으로도 바꾸거나 지울 수 없고, 누구도 admins로 만들 수 없다. 그룹은 family·guests만.
@@ -31,6 +36,9 @@ import urllib.request
 
 R = os.environ.get("SV_AUTH_ROOT", "")          # 시험용 가짜 루트(설치본에선 비어 있음)
 FAKE = os.environ.get("SV_AUTH_FAKE") == "1"
+if (R or FAKE) and (os.geteuid() == 0 or os.path.abspath(__file__).startswith("/usr/local/lib/")):
+    print(json.dumps({"ok": False, "why": "설치본에서는 시험용 환경 변수를 쓸 수 없음"}, ensure_ascii=False))   # QA70 S5
+    sys.exit(2)
 ETC = f"{R}/etc/authelia"
 VAR = f"{R}/var/lib/authelia"
 USERS = f"{ETC}/users.yml"
@@ -213,9 +221,14 @@ def cmd_user():
         refuse(f"오늘 계정 변경 {MAX_CHANGES_PER_DAY}번을 넘음")
     data = load_users()
     users = data.setdefault("users", {})
-    cur = users.get(uid)
-    if cur and is_admin(cur):
+    same = [k for k in users if k.lower() == uid]          # QA70 S2: Authelia는 아이디 대소문자를 안 가림
+    if any(is_admin(users[k]) for k in same):
         refuse("관리자 계정은 바꿀 수 없음")
+    if len(same) > 1:
+        refuse("대소문자만 다른 아이디가 여러 개 — 콘솔에서 정리 필요")
+    if same and same[0] != uid:
+        uid = same[0]
+    cur = users.get(uid)
     groups = None
     if op in ("add", "groups"):
         groups = sorted({str(g) for g in (d.get("groups") or [])})
@@ -223,7 +236,7 @@ def cmd_user():
             refuse("그룹은 family·guests 중에서만(하나 이상)")
     extra = {}
     if op == "add":
-        if cur:
+        if cur or same:
             refuse("이미 있는 아이디")
         email = str(d.get("email", "")).strip().lower()
         name = str(d.get("name", "")).strip()[:40] or uid
@@ -283,7 +296,7 @@ def apply_config(new_text, dropin_text=None):
         chk = subprocess.run(["sudo", "-u", "authelia", "env", *[f"{k}={v}" for k, v in ENV.items()],
                               *( [f"AUTHELIA_NOTIFIER_SMTP_PASSWORD_FILE={SECRETS}/smtp"] if os.path.exists(f"{SECRETS}/smtp") else []),
                               "authelia", "validate-config", "--config", CONF], capture_output=True, text=True, timeout=60, cwd="/tmp")
-        bad = chk.returncode != 0 or "successfully" not in (chk.stdout + chk.stderr).lower()   # 정상: "...loaded successfully without errors"
+        bad = chk.returncode != 0 or "loaded successfully without errors" not in (chk.stdout + chk.stderr)   # QA70 S9
         if not bad:
             subprocess.run(["systemctl", "daemon-reload"], timeout=60)
             subprocess.run(["systemctl", "restart", "authelia"], timeout=120)
@@ -292,6 +305,8 @@ def apply_config(new_text, dropin_text=None):
             if old_drop is not None:
                 with open(DROPIN, "w", encoding="utf-8") as f:
                     f.write(old_drop)
+            elif dropin_text is not None and os.path.exists(DROPIN):
+                os.remove(DROPIN)                  # QA70 S4: 새로 만든 drop-in도 지움
             subprocess.run(["systemctl", "daemon-reload"], timeout=60)
             subprocess.run(["systemctl", "restart", "authelia"], timeout=120)
             log({"config_rolled_back": True, "validate": (chk.stdout + chk.stderr)[-300:]})
@@ -309,38 +324,7 @@ def cmd_config():
     d = read_input()
     op = d.get("op")
     conf = open(CONF, encoding="utf-8").read()
-    if op == "smtp":
-        user = str(d.get("user", "")).strip().lower()
-        pw = re.sub(r"\s+", "", str(d.get("password", "")))
-        name = str(d.get("sender_name", "StockView")).strip()[:30] or "StockView"
-        if not re.match(r"^[a-z0-9._%+-]+@gmail\.com$", user):
-            refuse("보내는 주소는 Gmail만")
-        if not re.match(r"^[a-z]{16}$", pw):
-            refuse("앱 비밀번호는 영소문자 16자리")
-        if re.search(r"[^\w 가-힣.-]", name):
-            refuse("보내는 이름에 쓸 수 없는 글자")
-        notifier_new = ("notifier:\n  smtp:\n    address: 'submission://smtp.gmail.com:587'\n"
-                        f"    username: '{user}'\n    sender: '{name} <{user}>'\n    subject: '[StockView] {{title}}'\n")
-        if "  filesystem:\n    filename: '/var/lib/authelia/notification.txt'\n" in conf:
-            conf = replace_once(conf, "notifier:\n  filesystem:\n    filename: '/var/lib/authelia/notification.txt'\n", notifier_new, "notifier")
-        else:
-            conf = re.sub(r"notifier:\n  smtp:\n(?:    .*\n)+", notifier_new, conf, count=1) if conf.count("notifier:\n  smtp:\n") == 1 else refuse("notifier 모양")
-        if "  password_reset:\n    disable: true\n" in conf:
-            conf = replace_once(conf, "  password_reset:\n    disable: true\n", "  password_reset:\n    disable: false\n", "password_reset")
-        os.makedirs(SECRETS, exist_ok=True)
-        with open(f"{SECRETS}/smtp.sv-new", "w", encoding="utf-8") as f:
-            f.write(pw)
-        own_authelia(f"{SECRETS}/smtp.sv-new")
-        os.replace(f"{SECRETS}/smtp.sv-new", f"{SECRETS}/smtp")
-        drop = open(DROPIN, encoding="utf-8").read() if os.path.exists(DROPIN) else "[Service]\n"
-        line = f"Environment=AUTHELIA_NOTIFIER_SMTP_PASSWORD_FILE={SECRETS}/smtp\n"
-        if line not in drop:
-            drop = drop.rstrip("\n") + "\n" + line
-        bk = apply_config(conf, drop)
-        log({"op": "smtp", "user": user, "changed": True})
-        alert(f"🔐 StockView 로그인 설정: 메일 발송 켬({user})")
-        done({"ok": True, "op": "smtp", "backup": bk})
-    elif op == "logo":
+    if op == "logo":
         try:
             png = base64.b64decode(str(d.get("png_b64", "")), validate=True)
         except Exception:
@@ -374,12 +358,68 @@ def cmd_config():
         log({"op": "alert", "changed": False, "sent": ok})
         done({"ok": True, "op": "alert", "sent": ok})
     else:
-        refuse("op는 smtp·logo·alert만")
+        refuse("op는 logo·alert만(메일 발송은 콘솔에서 smtp-console)")
+
+
+def cmd_smtp_console():
+    """집 서버 콘솔 전용 — 앱 비밀번호를 화면에 안 보이게 입력받아 메일 발송·비밀번호 잊음을 켠다(QA70 S1)."""
+    import getpass
+    if not sys.stdin.isatty():
+        refuse("콘솔(터미널)에서 직접 실행해야 함")
+    user = input("보내기 전용 Gmail 주소: ").strip().lower()
+    pw = re.sub(r"\s+", "", getpass.getpass("앱 비밀번호 16자리(화면에 안 보임): "))
+    name = "StockView"
+    if not re.match(r"^[a-z0-9._%+-]+@gmail\.com$", user):
+        refuse("보내는 주소는 Gmail만")
+    if not re.match(r"^[a-z]{16}$", pw):
+        refuse("앱 비밀번호는 영소문자 16자리")
+    conf = open(CONF, encoding="utf-8").read()
+    notifier_new = ("notifier:\n  smtp:\n    address: 'submission://smtp.gmail.com:587'\n"
+                    f"    username: '{user}'\n    sender: '{name} <{user}>'\n    subject: '[StockView] {{title}}'\n")
+    if "notifier:\n  filesystem:\n    filename: '/var/lib/authelia/notification.txt'\n" in conf:
+        conf = replace_once(conf, "notifier:\n  filesystem:\n    filename: '/var/lib/authelia/notification.txt'\n", notifier_new, "notifier")
+    elif conf.count("notifier:\n  smtp:\n") == 1:
+        conf = re.sub(r"notifier:\n  smtp:\n(?:    .*\n)+", notifier_new, conf, count=1)
+    else:
+        refuse("설정 파일 모양이 예상과 다름(notifier)")
+    if "  password_reset:\n    disable: true\n" in conf:
+        conf = replace_once(conf, "  password_reset:\n    disable: true\n", "  password_reset:\n    disable: false\n", "password_reset")
+    sec = f"{SECRETS}/smtp"
+    old_sec = open(sec, encoding="utf-8").read() if os.path.exists(sec) else None
+    os.makedirs(SECRETS, exist_ok=True)
+    with open(sec + ".sv-new", "w", encoding="utf-8") as f:
+        f.write(pw)
+    own_authelia(sec + ".sv-new")
+    os.replace(sec + ".sv-new", sec)
+    drop = open(DROPIN, encoding="utf-8").read() if os.path.exists(DROPIN) else "[Service]\n"
+    line = f"Environment=AUTHELIA_NOTIFIER_SMTP_PASSWORD_FILE={sec}\n"
+    if line not in drop:
+        drop = drop.rstrip("\n") + "\n" + line
+    try:
+        bk = apply_config(conf, drop)
+    except SystemExit:
+        # QA70 S4: 설정이 되돌려졌으면 비밀값도 되돌림 — 남으면 다음 설정 검사가 계속 실패할 수 있음
+        if old_sec is None:
+            os.remove(sec)
+        else:
+            with open(sec, "w", encoding="utf-8") as f:
+                f.write(old_sec)
+            own_authelia(sec)
+        raise
+    log({"op": "smtp", "user": user, "changed": True})
+    alert(f"🔐 StockView 로그인 설정: 메일 발송 켬({user}) — 콘솔에서")
+    done({"ok": True, "op": "smtp", "backup": bk})
 
 
 CMD = sys.argv[1] if len(sys.argv) > 1 else ""
 if __name__ == "__main__":
-    if CMD == "backup":
+    import fcntl
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    _lock = open(f"{STATE}/lock", "w")
+    fcntl.flock(_lock, fcntl.LOCK_EX)          # QA70 S3: 동시에 온 요청을 한 줄로 — 유실·하루 제한 우회 막기
+    if CMD == "smtp-console":
+        cmd_smtp_console()
+    elif CMD == "backup":
         n = backup()
         log({"backup": n})
         done({"ok": True, "backup": n})
