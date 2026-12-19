@@ -324,6 +324,33 @@ def _apply_market_caps(stocks: list[dict]) -> list[dict]:
     return [{**s, "market_cap": market_caps.get(s["ticker"], s.get("market_cap"))} for s in stocks]
 
 
+_us_list_retry = [0.0]   # 적은 목록(S&P 500 폴백)일 때 Nasdaq 다시 시도한 시각
+
+
+def _us_list_from_naver() -> list:
+    """12-19: Nasdaq 대신 네이버 미국 보통주 5,000개. S&P 500 종목은 위키 GICS 섹터·업종으로 덮는다
+    (네이버 업종 코드는 로이터 기준이라 구글·메타 = 기술, 버크셔 = 필수소비재처럼 다름)."""
+    rows = df.fetch_us_list_naver()
+    if not rows:
+        return []
+    sp = df.fetch_sp500_list() or []
+    gics = {df._norm_us_ticker(x["ticker"]): x for x in sp if x.get("sector")}
+    out = []
+    for r in rows:
+        g = gics.get(r["ticker"])
+        out.append({**r, "sector": g["sector"], "industry": g.get("industry") or g["sector"]} if g else r)
+    if sp:
+        cache.set("sp500_tickers", {x["ticker"] for x in sp}, ttl=86400)
+    return out
+
+
+def _set_us_base(rows: list):
+    cache.set("stocks_base", rows, ttl=3600)
+    cache.set("stocks",      _apply_us_quotes(rows), ttl=300)
+    cache.set("market_caps", {s["ticker"]: s["market_cap"] for s in rows if s.get("market_cap")}, ttl=3600)
+    _emit_queue.put(("stocks_update", {"count": len(rows)}))
+
+
 def refresh_stocks():
     """
     종목 가격 갱신.
@@ -332,15 +359,28 @@ def refresh_stocks():
     갱신 완료 시 WebSocket으로 클라이언트에 Push.
     """
     base = cache.get("stocks_base") or STOCKS
-    if len(base) >= 1000:
+    # 12-19: 시작 때 Nasdaq 목록을 못 받아 S&P 500(503개)·예시 목록으로 채웠으면 예전엔 다시 시도하지 않아
+    #   미국 종목이 503개로 굳고 상승·하락(1,000개 이상만 셈)이 멈췄음(개발 12-15~, 집 서버 12-18~).
+    #   → 적은 목록이면 10분에 한 번 Nasdaq을 다시 시도한다.
+    retry = len(base) < 1000 and time.time() - _us_list_retry[0] >= 600
+    if retry:
+        _us_list_retry[0] = time.time()
+    if len(base) >= 1000 or retry:
         nasdaq = df.fetch_nasdaq_stocks(min_market_cap_b=0.0)
+        if retry and nasdaq:
+            log.info(f"미국 종목 목록 다시 받기 성공: {len(base)}개 → {len(nasdaq)}개")
+            threading.Thread(target=_load_sp500_tickers_background, daemon=True).start()
         if nasdaq:
-            cache.set("stocks_base", nasdaq, ttl=3600)
-            cache.set("stocks",      _apply_us_quotes(nasdaq), ttl=300)
-            cache.set("market_caps",
-                      {s["ticker"]: s["market_cap"] for s in nasdaq if s.get("market_cap")},
-                      ttl=3600)
-            _emit_queue.put(("stocks_update", {"count": len(nasdaq)}))
+            _set_us_base(nasdaq)
+            return
+        # Nasdaq 실패: 큰 목록이 있으면 그대로 두고 가격만 네이버 시세로 (예전엔 5,000개를 야후로 하나씩 — 무거움)
+        if len(base) >= 1000:
+            _set_us_base(base)
+            return
+        naver = _us_list_from_naver()
+        if naver:
+            log.info(f"미국 종목 목록: Nasdaq 실패 → 네이버 {len(naver)}개 (전 {len(base)}개)")
+            _set_us_base(naver)
             return
     updated = df.refresh_prices_parallel(base)
     if updated:
@@ -1542,8 +1582,17 @@ def _load_sp500_background():
         threading.Thread(target=_load_sp500_tickers_background, daemon=True).start()
         return
 
-    # 2) Wikipedia S&P500 폴백
-    log.warning("Nasdaq API 실패 → Wikipedia S&P500 폴백")
+    # 2) 네이버 미국 보통주 5,000개 (12-19 — Nasdaq이 12-15~ 응답 없음)
+    log.warning("Nasdaq API 실패 → 네이버 미국 종목 목록")
+    naver = _us_list_from_naver()
+    if naver:
+        _set_us_base(naver)
+        _us_list_retry[0] = time.time()
+        log.info(f"네이버 미국 종목 목록 로드: {len(naver)}개")
+        return
+
+    # 3) Wikipedia S&P500 폴백
+    log.warning("네이버도 실패 → Wikipedia S&P500 폴백")
     sp500 = df.fetch_sp500_list()
     if sp500:
         cache.set("stocks_base", sp500, ttl=86400)

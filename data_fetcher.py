@@ -394,6 +394,52 @@ def _naver_us_market_rows(tag: str, sleep: float = 0.3):
             time.sleep(sleep)
 
 
+# 12-19: Nasdaq 스크리너가 이 집 인터넷에서 응답을 안 할 때(12-15~ 시간 초과) 쓰는 미국 종목 목록.
+#   네이버 해외주식 시총 목록(보통주만, ADR 제외) 시총 상위 5,000개. 섹터는 네이버(로이터 TRBC) 업종 코드 앞 두 자리로
+#   어림 — GICS(우리 섹터 기준)와 조금 다를 수 있어 호출부가 S&P 500 섹터로 덮는다.
+_TRBC_SECTOR = {"50": "Energy", "51": "Materials", "52": "Industrial", "53": "Consumer Disc.", "54": "Consumer Staples",
+                "55": "Finance", "56": "Healthcare", "57": "Technology", "58": "Communication", "59": "Utilities",
+                "60": "Real Estate"}
+
+
+def fetch_us_list_naver(limit: int = 5000) -> list[dict]:
+    """미국 보통주 목록 (fetch_nasdaq_stocks와 같은 모양). 실패·부족하면 빈 목록."""
+    out, seen = [], set()
+    for s in _naver_us_market_rows("fetch_us_list_naver", sleep=0.2):
+        if (s.get("stockEndType") or "") != "stock":
+            continue
+        name = (s.get("stockNameEng") or s.get("stockName") or "").strip()
+        if "ADR" in (s.get("stockName") or "") or " ADR" in name:
+            continue
+        sym = (s.get("symbolCode") or "").strip()
+        price = _naver_num(s.get("closePriceRaw") or s.get("closePrice"))
+        mv = _naver_num(s.get("marketValueRaw"))
+        if not sym or not price or not mv:
+            continue
+        ticker = _norm_us_ticker(sym)
+        if ticker in seen:
+            continue
+        seen.add(ticker)
+        sector = _TRBC_SECTOR.get(str(s.get("reutersIndustryCode") or "")[:2], "Other")
+        if ticker in _TICKER_OVERRIDE:
+            sector, industry = _TICKER_OVERRIDE[ticker]
+        else:
+            industry = sector
+        out.append({
+            "ticker": ticker, "name": name if is_non_common(ticker, name) else clean_us_name(name),
+            "name_ko": name_ko(ticker), "sector": sector, "industry": industry, "country": "USA",
+            "price": round(price, 2), "change": _naver_num(s.get("compareToPreviousClosePriceRaw")) or 0.0,
+            "change_pct": _naver_num(s.get("fluctuationsRatioRaw")) or 0.0,
+            "volume": int(_naver_num(s.get("accumulatedTradingVolumeRaw")) or 0),
+            "market_cap": round(mv / 1e9, 2), "pe": None, "eps": None, "week52_high": None, "week52_low": None,
+            "non_common": is_non_common(ticker, name), "list_src": "naver",
+        })
+    out.sort(key=lambda x: x["market_cap"] or 0, reverse=True)
+    out = out[:limit]
+    log.info(f"fetch_us_list_naver: 미국 보통주 {len(out)}개 (Nasdaq 대신)")
+    return out if len(out) >= 3000 else []
+
+
 def fetch_us_names_ko_naver() -> dict[str, str]:
     """네이버 해외주식 시총 목록에서 한글명 수집. 반환: {티커(BRK/B 표기): 한글명}. 이름이 영어 그대로인 종목은 뺀다."""
     result: dict[str, str] = {}
